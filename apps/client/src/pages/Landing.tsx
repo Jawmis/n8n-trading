@@ -19,7 +19,7 @@ export default function Landing() {
         <nav className="flex items-center justify-between py-6">
           <Link to="/" className="flex items-center gap-3 text-lg font-semibold tracking-tight">
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-teal-400 font-bold text-slate-950">N</span>
-            N8N Trading
+            Node Trading
           </Link>
           <div className="flex items-center gap-3 text-sm">
             <Link to="/auth" className="rounded-lg px-4 py-2 text-slate-300 transition hover:bg-white/10 hover:text-white">Sign in</Link>

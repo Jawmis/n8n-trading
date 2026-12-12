@@ -1,4 +1,4 @@
-# N8N Trading Automation Platform
+# Node Trading Automation Platform
 
 Visual crypto-trading workflow automation built with React Flow, Express,
 MongoDB/Mongoose, and a detached Bun executor service.

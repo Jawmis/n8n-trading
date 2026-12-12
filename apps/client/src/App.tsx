@@ -2,7 +2,7 @@ import '@xyflow/react/dist/style.css';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Landing from '@/pages/Landing';
 import Auth from '@/pages/Auth';
-import Dashboard from '@/pages/Dashboard';
+import Dashboard from '@/pages/DashboardRefresh';
 import CreateWorkflow from '@/pages/CreateWorkflow';
 import WorkflowDetail from '@/pages/WorkflowDetail';
 import WorkflowExecutions from '@/pages/WorkflowExecutions';

@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.0
+FROM oven/bun:1.4.5
 WORKDIR /app
 COPY package.json bun.lock turbo.json ./
 COPY apps/backend/package.json apps/backend/package.json
