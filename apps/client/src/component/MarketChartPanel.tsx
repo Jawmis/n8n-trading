@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SUPPORTED_ASSETS } from 'common/types';
 import { apiGetMarketCandles, apiGetPaperPortfolio, apiListWorkflowPaperFills, type MarketCandles, type MarketInterval, type PaperPortfolio, type WorkflowPaperFill } from '@/lib/http';
 import { CandleChart, type ChartPriceLine } from '@/component/CandleChart';
@@ -43,10 +43,10 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
 
   useEffect(() => { if (!data?.quoteFresh) setPlacing(false); }, [data?.quoteFresh]);
 
-  const positionLines: ChartPriceLine[] = (portfolio?.positions ?? [])
+  const positionLines: ChartPriceLine[] = useMemo(() => (portfolio?.positions ?? [])
     .filter((position) => position.asset === asset)
-    .map((position) => ({ id: `position-${position.side}`, price: Number(position.averageEntryPrice), color: position.side === 'long' ? '#0f9f83' : '#e45c69', title: `Account ${position.side.toUpperCase()} entry` }));
-  const chartLines = [...lines, ...positionLines];
+    .map((position) => ({ id: `position-${position.side}`, price: Number(position.averageEntryPrice), color: position.side === 'long' ? '#0f9f83' : '#e45c69', title: `Account ${position.side.toUpperCase()} entry` })), [portfolio?.positions, asset]);
+  const chartLines = useMemo(() => [...lines, ...positionLines], [lines, positionLines]);
   const latest = data?.candles?.at(-1);
   const canPlace = canEdit && !!data?.quoteFresh && data.currentPrice !== null && data.candles.length > 0;
 
@@ -76,6 +76,11 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
         {placing ? 'Click chart to place · Cancel' : 'Add price trigger'}
       </button>
     </div>
+    {chartLines.length > 0 && <div aria-label="Chart price levels" className="flex flex-wrap gap-2 border-b px-4 py-2">
+      {chartLines.map((line) => <span key={line.id} className="inline-flex items-center gap-2 rounded border bg-background px-2 py-1 text-xs tabular-nums">
+        <span aria-hidden="true" className="h-0.5 w-4" style={{ backgroundColor: line.color }} />{line.title}: ${line.price.toLocaleString(undefined, { maximumFractionDigits: 6 })}
+      </span>)}
+    </div>}
     <div className="relative min-h-0 flex-1 p-2">
       {data?.candles.length ? <CandleChart candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onPlaceTrigger={(price) => {
         if (data.currentPrice === null) return;

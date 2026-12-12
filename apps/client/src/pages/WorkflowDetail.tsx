@@ -99,7 +99,13 @@ export default function WorkflowDetail() {
       setNodes((current) => current.map((existing) => existing.id === editingNodeId ? { ...existing, type, nodeId: type, data: { kind: 'trigger', metadata } } : existing));
       setEditingNodeId(null);
     } else {
-      setNodes((current) => [...current, node]);
+      setNodes((current) => {
+        const existingTrigger = current.find((existing) => existing.data.kind === 'trigger');
+        if (!existingTrigger) return [...current, node];
+        return current.map((existing) => existing.id === existingTrigger.id
+          ? { ...existing, type, nodeId: type, data: { kind: 'trigger', metadata } }
+          : existing);
+      });
     }
     setShowTriggerSheet(false);
   }
@@ -287,7 +293,11 @@ export default function WorkflowDetail() {
           >
             + Add task
           </button>
-          {!nodes.some((node) => node.data.kind === 'trigger') && canEdit && <button onClick={() => setShowTriggerSheet(true)}>Add trigger</button>}
+          {canEdit && <button onClick={() => {
+            const trigger = nodes.find((node) => node.data.kind === 'trigger');
+            if (trigger) editNode(trigger.id);
+            else { setEditingNodeId(null); setShowTriggerSheet(true); }
+          }} className="px-4 py-2 rounded-md border">{nodes.some((node) => node.data.kind === 'trigger') ? 'Edit trigger' : 'Add trigger'}</button>}
           <button onClick={deleteSelectedNodes} disabled={!canEdit || !nodes.some((node) => node.selected)} className="px-4 py-2 rounded-md border disabled:opacity-50">
             Delete selected
           </button>

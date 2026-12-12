@@ -30,6 +30,10 @@ const SUPPORTED_TRIGGERS = [{
     id: "timer",
     title: "Timer",
     description: "Run this trigger every x seconds/minutes."
+}, {
+    id: "price-trigger",
+    title: "Price crossing",
+    description: "Start when the selected market crosses a price level."
 }]
 
 
@@ -68,7 +72,7 @@ export const TriggerSheet = ({
             <div className="mt-6 space-y-4">
                 <div className="space-y-2">
                     <div className="text-sm font-medium">Trigger Type</div>
-                    <Select value={selectedTrigger} onValueChange={(value) => { setSelectedTrigger(value); setMetadata(value === 'timer' ? { time: 3600 } : {}); }}>
+                    <Select value={selectedTrigger} onValueChange={(value) => { setSelectedTrigger(value); setMetadata(value === 'timer' ? { time: 3600 } : { asset: activeAsset, direction: 'ABOVE' }); }}>
                         <SelectTrigger className="w-full">
                             <SelectValue placeholder="Trigger" />
                         </SelectTrigger>
@@ -91,8 +95,8 @@ export const TriggerSheet = ({
                 }
                 {selectedTrigger === "price-trigger" && <div className="space-y-4 rounded-lg border border-border p-4">
                     <div className="space-y-2">
-                        <div className="text-sm font-medium">Price</div>
-                        <Input type="number" min="0.000001" step="any" value={metadeta.price ?? ""} onChange={(e) => setMetadata((m) => ({
+                        <div className="text-sm font-medium">Trigger price (USD)</div>
+                        <Input aria-label="Trigger price" type="number" min="0.000001" step="any" value={metadeta.price ?? ""} onChange={(e) => setMetadata((m) => ({
                             ...m,
                             price: Number(e.target.value)
                         }))}></Input>

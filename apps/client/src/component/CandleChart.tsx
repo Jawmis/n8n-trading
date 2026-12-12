@@ -7,6 +7,7 @@ import {
   createSeriesMarkers,
   HistogramSeries,
   LineStyle,
+  type AutoscaleInfoProvider,
   type CandlestickData,
   type HistogramData,
   type SeriesMarker,
@@ -32,10 +33,12 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
   const volumeSeriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addSeries']> | null>(null);
   const placeTriggerRef = useRef(onPlaceTrigger);
   const placingTriggerRef = useRef(placingTrigger);
+  const priceLinesRef = useRef(lines);
   const intervalSeconds = interval * 60;
 
   useEffect(() => { placeTriggerRef.current = onPlaceTrigger; }, [onPlaceTrigger]);
   useEffect(() => { placingTriggerRef.current = placingTrigger; }, [placingTrigger]);
+  priceLinesRef.current = lines;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -53,6 +56,14 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: '#0f9f83', downColor: '#e45c69', borderVisible: false,
       wickUpColor: '#0f9f83', wickDownColor: '#e45c69', lastValueVisible: true,
+      autoscaleInfoProvider: ((original) => {
+        const base = original();
+        const levels = priceLinesRef.current.map((line) => line.price).filter((price) => Number.isFinite(price) && price > 0);
+        if (!levels.length) return base;
+        const minValue = Math.min(base?.priceRange?.minValue ?? Number.POSITIVE_INFINITY, ...levels);
+        const maxValue = Math.max(base?.priceRange?.maxValue ?? Number.NEGATIVE_INFINITY, ...levels);
+        return { priceRange: { minValue, maxValue }, margins: { above: 14, below: 14 } };
+      }) satisfies AutoscaleInfoProvider,
     });
     chart.addPane();
     chart.panes()[1]?.setHeight(76);
@@ -121,7 +132,7 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
       }));
     }
     return () => prices.forEach((priceLine) => candleSeries.removePriceLine(priceLine));
-  }, [lines, candles.length]);
+  }, [lines]);
 
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
