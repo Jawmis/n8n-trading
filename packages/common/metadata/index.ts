@@ -4,6 +4,7 @@ export const SUPPORTED_ASSETS = ["SOL", "BTC", "ETH"];
 
 export type TimerNodeMetadata = {
     time: number;
+    maxRuns?: number;
 };
 
 export type TradingMetadata = {

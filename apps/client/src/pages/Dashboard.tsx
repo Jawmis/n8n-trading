@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { apiGetPaperPortfolio, apiListWorkflows, apiSignout, apiTradingStatus, type PaperPortfolio, type TradingStatus, type Workflow } from '@/lib/http';
+import { apiCreateWorkflow, apiGetPaperPortfolio, apiListWorkflows, apiPublishWorkflow, apiSignout, apiTradingStatus, type PaperPortfolio, type TradingStatus, type Workflow } from '@/lib/http';
 
 function dollars(value: string | null | undefined) {
   if (value === null || value === undefined) return 'Unavailable';
@@ -15,6 +15,7 @@ export default function Dashboard() {
   const [tradingStatus, setTradingStatus] = useState<TradingStatus | null>(null);
   const [portfolio, setPortfolio] = useState<PaperPortfolio | null>(null);
   const [portfolioError, setPortfolioError] = useState(false);
+  const [creatingDemo, setCreatingDemo] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -30,11 +31,24 @@ export default function Dashboard() {
     <div className="min-h-screen bg-slate-50 p-6 text-slate-950 md:p-10">
       <div className="mx-auto max-w-6xl">
       <div className="mb-10 flex flex-wrap items-center justify-between gap-4">
-        <div><p className="text-sm font-medium text-teal-600">N8N Trading</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Good to see you</h1><p className="mt-1 text-slate-500">Manage your automated trading workspace.</p></div>
+        <div><p className="text-sm font-medium text-teal-600">Node Trading</p><h1 className="mt-1 text-3xl font-semibold tracking-tight">Good to see you</h1><p className="mt-1 text-slate-500">Manage your automated trading workspace.</p></div>
         <div className="flex flex-wrap gap-2">
         <Link to="/create-workflow" className="rounded-xl bg-slate-950 px-4 py-2.5 font-medium text-white transition hover:bg-slate-800">
           New Workflow
         </Link>
+        <button disabled={creatingDemo} onClick={async () => {
+          setCreatingDemo(true);
+          try {
+            const triggerId = crypto.randomUUID();
+            const actionId = crypto.randomUUID();
+            const created = await apiCreateWorkflow({ name: 'BTC demo · 10-second accumulation', enabled: false, nodes: [
+              { id: triggerId, nodeId: 'timer', type: 'timer', position: { x: 80, y: 180 }, data: { kind: 'TRIGGER', metadata: { time: 10, maxRuns: 6 } } },
+              { id: actionId, nodeId: 'lighter', type: 'lighter', position: { x: 360, y: 180 }, data: { kind: 'ACTION', metadata: { type: 'LONG', qty: 0.0001, symbol: 'BTC' } } },
+            ], edges: [{ id: `${triggerId}-${actionId}`, source: triggerId, target: actionId }] });
+            await apiPublishWorkflow(created.id, 0);
+            navigate(`/workflow/${created.id}`);
+          } catch { setError('Could not create the BTC demo. Please retry.'); setCreatingDemo(false); }
+        }} className="rounded-xl border border-teal-300 bg-teal-50 px-4 py-2.5 font-medium text-teal-900 disabled:opacity-50">{creatingDemo ? 'Creating demo…' : 'Create BTC demo'}</button>
         <Link to="/paper-portfolio" className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-medium transition hover:bg-slate-100">
           Paper portfolio
         </Link>

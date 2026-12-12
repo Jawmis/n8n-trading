@@ -96,6 +96,14 @@ async function enqueueTimerJobs(now: number) {
     }
     if (!isTimerTrigger(trigger)) continue;
     const seconds = Number(trigger.data?.metadata?.time);
+    const maxRuns = Number(trigger.data?.metadata?.maxRuns);
+    if (Number.isInteger(maxRuns) && maxRuns > 0) {
+      const completedRuns = await ExecutionModel.countDocuments({ workflowId: workflow._id, workflowRevision: workflow.revision, status: "success" });
+      if (completedRuns >= maxRuns) {
+        await WorkflowModel.updateOne({ _id: workflow._id, enabled: true, revision: workflow.revision }, { $set: { enabled: false } });
+        continue;
+      }
+    }
     if (!timerIsDue(await ExecutionModel.findOne({ workflowId: workflow._id }).sort({ startTime: -1 }), seconds, now)) continue;
     const slot = Math.floor(now / (seconds * 1_000));
     try {
