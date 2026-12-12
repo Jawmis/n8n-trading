@@ -162,7 +162,7 @@ async function reserveAccountOrderSlot(accountIndex: string | number) {
   const limit = await RequestLimitModel.findOneAndUpdate(
     { key, windowStart },
     { $inc: { count: 1 }, $setOnInsert: { expiresAt: new Date(windowStart.getTime() + 24 * 60 * 60_000) } },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   ).select("count").lean();
   if (!limit || limit.count > maxOrders) throw new Error("Account order-frequency limit reached");
 }

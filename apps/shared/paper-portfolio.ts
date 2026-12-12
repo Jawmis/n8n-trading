@@ -40,7 +40,6 @@ const PaperAccountSchema = new Schema({
   positions: { type: [PositionSchema], default: [] },
   version: { type: Number, required: true, default: 0 },
 }, { timestamps: true });
-PaperAccountSchema.index({ userId: 1 }, { unique: true });
 
 const PaperLedgerSchema = new Schema({
   eventId: { type: String, required: true, unique: true },
@@ -89,7 +88,6 @@ const MarketQuoteSchema = new Schema({
   last: { type: String, required: true },
   capturedAt: { type: Date, required: true },
 }, { timestamps: true });
-MarketQuoteSchema.index({ asset: 1 }, { unique: true });
 
 const MarketFeedStatusSchema = new Schema({
   _id: { type: String, default: "kraken-spot" },
@@ -181,7 +179,7 @@ export async function ensurePaperAccount(userId: string) {
     const account = await PaperAccountModel.findOneAndUpdate(
       { userId: objectId },
       { $setOnInsert: { userId: objectId, cycleId: crypto.randomUUID(), seedMicros, cashMicros: seedMicros, realizedPnlMicros: "0", feesPaidMicros: "0", positions: [], version: 0 } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
     if (!account) throw new Error("Could not initialize paper account");
     return account as unknown as PaperAccountRecord;

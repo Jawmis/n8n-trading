@@ -281,7 +281,7 @@ describe("workflow ownership integration", () => {
     const claim = () => ExecutionModel.findOneAndUpdate(
       { _id: job._id, status: "pending" },
       { $set: { status: "running", claimedAt: new Date(), leaseUntil: new Date(Date.now() + 60_000) }, $inc: { attempt: 1 } },
-      { new: true },
+      { returnDocument: "after" },
     );
     const claims = await Promise.all([claim(), claim()]);
     expect(claims.filter(Boolean)).toHaveLength(1);

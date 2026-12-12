@@ -11,7 +11,7 @@ export const mongoRateLimitStore: RateLimitStore = {
       const bucket = await RequestLimitModel.findOneAndUpdate(
         { key, windowStart },
         { $inc: { count: 1 }, $setOnInsert: { expiresAt } },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: "after" },
       ).select("count").lean();
       if (!bucket) throw new Error("Rate limit bucket was not created");
       return bucket.count;
@@ -20,7 +20,7 @@ export const mongoRateLimitStore: RateLimitStore = {
       // increment against its row instead of allowing a burst through.
       if ((error as { code?: number })?.code !== 11000) throw error;
       const bucket = await RequestLimitModel.findOneAndUpdate(
-        { key, windowStart }, { $inc: { count: 1 } }, { new: true },
+        { key, windowStart }, { $inc: { count: 1 } }, { returnDocument: "after" },
       ).select("count").lean();
       if (!bucket) throw new Error("Rate limit bucket disappeared");
       return bucket.count;

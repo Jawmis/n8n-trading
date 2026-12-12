@@ -70,14 +70,14 @@ export class KrakenSpotFeed {
         await MarketQuoteModel.findOneAndUpdate(
           { asset: quote.asset },
           { $set: { symbol: quote.symbol, bid: quote.bid, ask: quote.ask, last: quote.last, capturedAt: quote.capturedAt } },
-          { upsert: true, new: true, setDefaultsOnInsert: true },
+          { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
         );
         this.cache.set(quote.asset, quote);
       }));
       await MarketFeedStatusModel.findOneAndUpdate(
         { _id: "kraken-spot" },
         { $set: { source: "Kraken public spot ticker", status: "healthy", lastSuccessAt: capturedAt }, $unset: { lastError: 1 } },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
       );
       await Promise.all(quotes.map((quote) => forceCloseShortsAtRiskLimit(quote).catch((error) => {
         console.error(`[executor] forced paper close failed for ${quote.asset}`, error);
@@ -96,7 +96,7 @@ export class KrakenSpotFeed {
           },
           $setOnInsert: { lastSuccessAt: null },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
       ).catch((statusError) => console.error("[executor] could not persist market feed status", statusError));
       throw error;
     }
@@ -106,7 +106,7 @@ export class KrakenSpotFeed {
     await MarketFeedStatusModel.findOneAndUpdate(
       { _id: "kraken-spot" },
       { $setOnInsert: { source: "Kraken public spot ticker", status: "connecting" } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     );
     await this.refresh().catch((error) => console.error("[executor] initial Kraken quote fetch failed", error));
     if (!this.refreshTimer) {

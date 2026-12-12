@@ -148,7 +148,7 @@ app.post("/operator/trading/kill-switch", async (req, res) => {
     const control = await RuntimeControlModel.findOneAndUpdate(
         { _id: "trading" },
         { $set: { killSwitch: parsed.data.enabled, changedBy: "operator-token", reason: parsed.data.reason } },
-        { upsert: true, new: true, runValidators: true },
+        { upsert: true, returnDocument: "after", runValidators: true },
     );
     await RuntimeAuditModel.updateOne({ _id: audit._id }, { $set: { succeeded: true, action: parsed.data.enabled ? "kill_switch.enabled" : "kill_switch.disabled" } });
     res.json({ killSwitch: control.killSwitch, updatedAt: control.updatedAt });

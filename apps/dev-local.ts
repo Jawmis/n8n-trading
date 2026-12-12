@@ -1,12 +1,30 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { createServer } from "node:net";
 import { resolve } from "node:path";
 
 const appDir = import.meta.dir;
 const composeArgs = ["compose", "-f", resolve(appDir, "local-paper-compose.yml")];
 const envPath = resolve(appDir, ".env.local");
 const children: ReturnType<typeof spawn>[] = [];
+
+function portIsFree(port: number) {
+  return new Promise<boolean>((resolvePromise) => {
+    const server = createServer();
+    server.once("error", () => resolvePromise(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolvePromise(true)));
+  });
+}
+
+async function choosePort(preferred: string, reserved: Set<number>) {
+  const start = Number(preferred);
+  if (!Number.isInteger(start) || start < 1 || start > 65_535) throw new Error(`Invalid local port: ${preferred}`);
+  for (let port = start; port <= 65_535; port++) {
+    if (!reserved.has(port) && await portIsFree(port)) return port;
+  }
+  throw new Error(`No free local port found starting at ${start}`);
+}
 
 function run(command: string, args: string[], options: { cwd?: string; input?: string; inherit?: boolean } = {}) {
   return new Promise<string>((resolvePromise, reject) => {
@@ -37,8 +55,10 @@ async function ensureEnv() {
     CREDENTIAL_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
     SIGNUP_INVITATION_CODE: randomBytes(12).toString("hex"),
     PORT: "3000",
+    EXECUTOR_HEALTH_PORT: "3001",
     HOST: "127.0.0.1",
     EXECUTOR_HEALTH_HOST: "127.0.0.1",
+    VITE_PORT: "5173",
     CLIENT_URL: "http://127.0.0.1:5173",
     TRADING_MODE: "paper",
     LIVE_TRADING_ENABLED: "false",
@@ -51,6 +71,14 @@ async function ensureEnv() {
     VITE_API_URL: "http://127.0.0.1:3000",
   };
   for (const [key, value] of Object.entries(defaults)) if (!values.has(key)) values.set(key, value);
+  const reservedPorts = new Set<number>();
+  for (const key of ["PORT", "EXECUTOR_HEALTH_PORT", "VITE_PORT"]) {
+    const selected = await choosePort(values.get(key)!, reservedPorts);
+    reservedPorts.add(selected);
+    values.set(key, String(selected));
+  }
+  values.set("CLIENT_URL", `http://127.0.0.1:${values.get("VITE_PORT")}`);
+  values.set("VITE_API_URL", `http://127.0.0.1:${values.get("PORT")}`);
   await writeFile(envPath, `${[...values].filter(([key]) => key).map(([key, value]) => `${key}=${value}`).join("\n")}\n`, { mode: 0o600 });
   for (const [key, value] of values) if (key) process.env[key] = value;
   if (process.env.TRADING_MODE !== "paper" || process.env.LIVE_TRADING_ENABLED !== "false") {
@@ -83,7 +111,7 @@ async function startMongo() {
 }
 
 function startProcess(command: string, args: string[], cwd: string) {
-  const child = spawn(command, args, { cwd, env: process.env, stdio: "inherit" });
+  const child = spawn(command, args, { cwd, env: process.env, stdio: "inherit", detached: process.platform !== "win32" });
   children.push(child);
   child.on("exit", (code) => {
     if (!stopping) void stop(code ?? 1);
@@ -94,7 +122,12 @@ let stopping = false;
 async function stop(code = 0) {
   if (stopping) return;
   stopping = true;
-  for (const child of children) child.kill("SIGTERM");
+  for (const child of children) {
+    try {
+      if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
+      else child.kill("SIGTERM");
+    } catch { child.kill("SIGTERM"); }
+  }
   await Promise.all(children.map((child) => new Promise<void>((resolvePromise) => {
     if (child.exitCode !== null) resolvePromise();
     else child.once("exit", () => resolvePromise());
@@ -124,10 +157,10 @@ if (command === "start") {
   await ensureEnv();
   await startMongo();
   process.env.MONGO_URL ||= "mongodb://127.0.0.1:27017/trading?replicaSet=rs0";
-  console.log("Starting local paper trading: API :3000, client :5173, executor, MongoDB replica set.");
+  console.log(`Starting local paper trading: API http://127.0.0.1:${process.env.PORT}, client http://127.0.0.1:${process.env.VITE_PORT}, executor health :${process.env.EXECUTOR_HEALTH_PORT}, MongoDB replica set :27017.`);
   startProcess("bun", ["--watch", "backend/index.ts"], appDir);
   startProcess("bun", ["--watch", "executor/index.ts"], appDir);
-  startProcess("bun", ["run", "dev", "--", "--host", "127.0.0.1"], resolve(appDir, "client"));
+  startProcess("bun", ["run", "dev", "--", "--host", "127.0.0.1", "--port", process.env.VITE_PORT!, "--strictPort"], resolve(appDir, "client"));
   process.once("SIGINT", () => void stop());
   process.once("SIGTERM", () => void stop());
 } else if (command === "stop") {

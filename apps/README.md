@@ -16,7 +16,7 @@ From the monorepo root:
 bun apps/dev-local.ts start
 ```
 
-This creates `apps/.env.local` with local secrets and an invitation code on first run, starts a MongoDB 8.0 single node replica set in Docker, then runs the API, executor, and Vite client directly under Bun. Open `http://127.0.0.1:5173`; use the printed invitation code for local signup. API and database ports bind to loopback. Ctrl+C stops the app processes and leaves MongoDB data running.
+This creates `apps/.env.local` with local secrets and an invitation code on first run, starts a MongoDB 8.0 single node replica set in Docker, then runs the API, executor, and Vite client directly under Bun. The runner checks API, executor health, and client ports, choosing the next available loopback port when a default is occupied, and prints the client URL and invitation code. API and database ports bind to loopback. Ctrl+C stops the app process groups and leaves MongoDB data running.
 
 ```sh
 bun apps/dev-local.ts stop
