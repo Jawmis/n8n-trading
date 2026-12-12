@@ -116,13 +116,13 @@ export const TriggerSheet = ({
             </div>
             <SheetFooter className="mt-6">
                 <Button onClick={() => {
-                    const error = validateEditorNode(selectedTrigger as NodeKind, metadeta as NodeMetadata);
+                    const metadata = selectedTrigger === 'timer'
+                        ? { time: metadeta.time, ...(metadeta.maxRuns !== undefined ? { maxRuns: metadeta.maxRuns } : {}) }
+                        : { asset: activeAsset, price: metadeta.price, direction: metadeta.direction ?? 'ABOVE', ...(metadeta.decimals !== undefined ? { decimals: metadeta.decimals } : {}) };
+                    const error = validateEditorNode(selectedTrigger as NodeKind, metadata as NodeMetadata);
                     setValidationError(error);
                     if (error) return;
-                    onSelect(
-                        selectedTrigger as NodeKind,
-                        { ...metadeta, asset: activeAsset, direction: metadeta.direction ?? 'ABOVE' } as NodeMetadata
-                    )
+                    onSelect(selectedTrigger as NodeKind, metadata as NodeMetadata);
                 }} type="submit" className="w-full">{initialKind ? "Update Trigger" : "Create Trigger"}</Button>
                 {validationError && <p role="alert" className="text-sm text-red-600">{validationError}</p>}
 
