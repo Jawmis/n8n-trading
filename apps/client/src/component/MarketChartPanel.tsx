@@ -105,6 +105,21 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     finally { setOrderPending(false); }
   }
 
+  async function closeAllAssetPositions() {
+    const positions = (portfolio?.positions ?? []).filter((position) => position.asset === asset);
+    if (!canTrade || positions.length === 0 || !window.confirm(`Close all ${asset}/USD long and short paper positions at the next fresh quote?`)) return;
+    setOrderPending(true);
+    const failures: string[] = [];
+    try {
+      for (const position of positions) {
+        try { await apiClosePaperPosition(workflowId, { asset, side: position.side, quantity: position.quantity }); }
+        catch (error) { failures.push(`${position.side}: ${apiError(error, 'close failed')}`); }
+      }
+      setOrderMessage(failures.length ? `Some positions closed; ${failures.join('; ')}` : `All ${asset}/USD paper positions closed.`);
+      await refresh();
+    } finally { setOrderPending(false); }
+  }
+
   async function confirmStop() {
     if (!pendingStop) return;
     setOrderPending(true);
@@ -155,13 +170,16 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
         <span aria-hidden="true" className="h-0.5 w-4" style={{ backgroundColor: line.color }} />{line.title}: ${line.price.toLocaleString(undefined, { maximumFractionDigits: 6 })}
       </span>)}
     </div>}
-    <section aria-label="Selected market positions" className="grid gap-2 border-b px-4 py-3 sm:grid-cols-2">
+    <section aria-label="Selected market positions" className="border-b px-4 py-3">
+      <div className="mb-2 flex items-center justify-between"><strong className="text-xs">{asset}/USD position management</strong>{canTrade && (portfolio?.positions ?? []).some((position) => position.asset === asset) && <button type="button" className="rounded border border-red-300 px-2 py-1 text-xs text-red-700 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closeAllAssetPositions()}>Close all {asset}</button>}</div>
+      <div className="grid gap-2 sm:grid-cols-2">
       {(portfolio?.positions ?? []).filter((position) => position.asset === asset).map((position) => <div key={position.side} className="rounded-lg border p-3 text-xs">
         <div className="flex items-center justify-between"><strong>{asset}/USD · {position.side.toUpperCase()}</strong><span className={position.unrealizedPnl && Number(position.unrealizedPnl) >= 0 ? 'text-emerald-700' : 'text-red-700'}>Unrealized P/L {position.unrealizedPnl === null ? 'Unavailable' : `$${Number(position.unrealizedPnl).toFixed(2)}`}</span></div>
         <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground"><span>Quantity: {position.quantity}</span><span>Average entry: ${Number(position.averageEntryPrice).toLocaleString()}</span><span>Mark: {position.markPrice === null ? 'Stale' : `$${Number(position.markPrice).toLocaleString()}`}</span><span>Est. close: {position.estimatedClosePrice === null ? '—' : `$${Number(position.estimatedClosePrice).toLocaleString()}`}</span></div>
         {canTrade && <div className="mt-2 flex flex-wrap gap-2"><button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, (Number(position.quantity) / 2).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''), false)}>Reduce 50%</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, position.quantity, true)}>Close {position.side}</button>{stops.some((stop) => stop.side === position.side && stop.status === 'active') ? <button type="button" className="rounded border border-red-200 px-2 py-1 text-red-700" disabled={orderPending} onClick={() => void removeStop(position.side)}>Remove stop</button> : <span className="self-center text-muted-foreground">Drag entry line to set stop</span>}</div>}
       </div>)}
       {!(portfolio?.positions ?? []).some((position) => position.asset === asset) && <p className="text-xs text-muted-foreground">No open {asset}/USD position. Each demo fill appears as a marker on the chart.</p>}
+      </div>
     </section>
     <div className="relative min-h-[320px] flex-1 p-2">
       {data?.candles.length ? <CandleChart candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onStopDrop={(lineId, price) => {
