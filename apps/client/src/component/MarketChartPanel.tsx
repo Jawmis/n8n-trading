@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SUPPORTED_ASSETS } from 'common/types';
-import { apiCancelPaperLimitOrder, apiClosePaperPosition, apiError, apiGetMarketCandles, apiGetPaperPortfolio, apiListPaperLimitOrders, apiListWorkflowPaperFills, apiPlacePaperLimitOrder, type MarketCandles, type MarketInterval, type PaperLimitOrder, type PaperPortfolio, type WorkflowPaperFill } from '@/lib/http';
+import { apiCancelPaperLimitOrder, apiClosePaperPosition, apiDeletePaperPositionStop, apiError, apiGetMarketCandles, apiGetPaperPortfolio, apiListPaperLimitOrders, apiListPaperPositionStops, apiListWorkflowPaperFills, apiPlacePaperLimitOrder, apiSetPaperPositionStop, type MarketCandles, type MarketInterval, type PaperLimitOrder, type PaperPortfolio, type PaperPositionStop, type WorkflowPaperFill } from '@/lib/http';
 import { CandleChart, type ChartPriceLine } from '@/component/CandleChart';
 
 const intervals: Array<{ value: MarketInterval; label: string }> = [
@@ -18,6 +18,8 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
   const [fills, setFills] = useState<WorkflowPaperFill[]>([]);
   const [portfolio, setPortfolio] = useState<PaperPortfolio | null>(null);
   const [orders, setOrders] = useState<PaperLimitOrder[]>([]);
+  const [stops, setStops] = useState<PaperPositionStop[]>([]);
+  const [pendingStop, setPendingStop] = useState<{ side: 'long' | 'short'; price: number } | null>(null);
   const [orderSide, setOrderSide] = useState<'long' | 'short'>('long');
   const [orderQuantity, setOrderQuantity] = useState('');
   const [limitPrice, setLimitPrice] = useState('');
@@ -33,6 +35,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       apiListWorkflowPaperFills(workflowId, asset),
       apiGetPaperPortfolio(),
       apiListPaperLimitOrders(workflowId),
+      apiListPaperPositionStops(workflowId, asset),
     ]);
     const candleResult = results[0];
     if (candleResult.status === 'fulfilled') { setData(candleResult.value); setError(candleResult.value.lastError); }
@@ -40,6 +43,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     if (results[1].status === 'fulfilled') setFills(results[1].value);
     if (results[2].status === 'fulfilled') setPortfolio(results[2].value);
     if (results[3].status === 'fulfilled') setOrders(results[3].value);
+    if (results[4].status === 'fulfilled') setStops(results[4].value);
   }, [asset, interval, workflowId]);
 
   useEffect(() => {
@@ -55,10 +59,12 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
 
   const positionLines: ChartPriceLine[] = useMemo(() => (portfolio?.positions ?? [])
     .filter((position) => position.asset === asset)
-    .map((position) => ({ id: `position-${position.side}`, price: Number(position.averageEntryPrice), color: position.side === 'long' ? '#0f9f83' : '#e45c69', title: `Account ${position.side.toUpperCase()} entry` })), [portfolio?.positions, asset]);
+    .map((position) => ({ id: `position-${position.side}`, price: Number(position.averageEntryPrice), color: position.side === 'long' ? '#0f9f83' : '#e45c69', title: `Account ${position.side.toUpperCase()} entry · drag to set stop`, draggable: canTrade })), [portfolio?.positions, asset, canTrade]);
   const orderLines: ChartPriceLine[] = useMemo(() => orders.filter((order) => order.asset === asset && (order.status === 'open' || order.status === 'filling'))
     .map((order) => ({ id: `order-${order.id}`, price: Number(order.limitPrice), color: order.side === 'long' ? '#2563eb' : '#ea580c', title: `${order.status === 'filling' ? 'Filling' : 'Open'} ${order.side.toUpperCase()} limit`, dashed: order.status === 'open' })), [orders, asset]);
-  const chartLines = useMemo(() => [...lines, ...positionLines, ...orderLines], [lines, positionLines, orderLines]);
+  const stopLines: ChartPriceLine[] = useMemo(() => stops.filter((stop) => stop.asset === asset && stop.status === 'active')
+    .map((stop) => ({ id: `stop-${stop.side}`, price: Number(stop.stopPrice), color: '#dc2626', title: `${stop.side.toUpperCase()} stop`, dashed: true, draggable: canTrade })), [stops, asset, canTrade]);
+  const chartLines = useMemo(() => [...lines, ...positionLines, ...orderLines, ...stopLines], [lines, positionLines, orderLines, stopLines]);
   const latest = data?.candles?.at(-1);
   const canPlace = canEdit && !!data?.quoteFresh && data.currentPrice !== null && data.candles.length > 0;
 
@@ -99,6 +105,25 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     finally { setOrderPending(false); }
   }
 
+  async function confirmStop() {
+    if (!pendingStop) return;
+    setOrderPending(true);
+    try {
+      await apiSetPaperPositionStop(workflowId, { asset, side: pendingStop.side, stopPrice: pendingStop.price.toFixed(6) });
+      setOrderMessage(`${pendingStop.side.toUpperCase()} stop set at $${pendingStop.price.toFixed(2)} for the full remaining position.`);
+      setPendingStop(null);
+      await refresh();
+    } catch (error) { setOrderMessage(apiError(error, 'Stop price was rejected. Check the quote and protective side.')); }
+    finally { setOrderPending(false); }
+  }
+
+  async function removeStop(side: 'long' | 'short') {
+    setOrderPending(true);
+    try { await apiDeletePaperPositionStop(workflowId, { asset, side }); setOrderMessage(`${side.toUpperCase()} stop removed.`); await refresh(); }
+    catch (error) { setOrderMessage(apiError(error, 'Could not remove position stop.')); }
+    finally { setOrderPending(false); }
+  }
+
   return <section className="flex h-full min-h-[620px] flex-col overflow-y-auto border-r bg-background" aria-label="Market chart workspace">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
       <div className="flex items-center gap-3">
@@ -134,17 +159,24 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       {(portfolio?.positions ?? []).filter((position) => position.asset === asset).map((position) => <div key={position.side} className="rounded-lg border p-3 text-xs">
         <div className="flex items-center justify-between"><strong>{asset}/USD · {position.side.toUpperCase()}</strong><span className={position.unrealizedPnl && Number(position.unrealizedPnl) >= 0 ? 'text-emerald-700' : 'text-red-700'}>Unrealized P/L {position.unrealizedPnl === null ? 'Unavailable' : `$${Number(position.unrealizedPnl).toFixed(2)}`}</span></div>
         <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground"><span>Quantity: {position.quantity}</span><span>Average entry: ${Number(position.averageEntryPrice).toLocaleString()}</span><span>Mark: {position.markPrice === null ? 'Stale' : `$${Number(position.markPrice).toLocaleString()}`}</span><span>Est. close: {position.estimatedClosePrice === null ? '—' : `$${Number(position.estimatedClosePrice).toLocaleString()}`}</span></div>
-        {canTrade && <div className="mt-2 flex gap-2"><button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, (Number(position.quantity) / 2).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''), false)}>Reduce 50%</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, position.quantity, true)}>Close {position.side}</button></div>}
+        {canTrade && <div className="mt-2 flex flex-wrap gap-2"><button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, (Number(position.quantity) / 2).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''), false)}>Reduce 50%</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, position.quantity, true)}>Close {position.side}</button>{stops.some((stop) => stop.side === position.side && stop.status === 'active') ? <button type="button" className="rounded border border-red-200 px-2 py-1 text-red-700" disabled={orderPending} onClick={() => void removeStop(position.side)}>Remove stop</button> : <span className="self-center text-muted-foreground">Drag entry line to set stop</span>}</div>}
       </div>)}
       {!(portfolio?.positions ?? []).some((position) => position.asset === asset) && <p className="text-xs text-muted-foreground">No open {asset}/USD position. Each demo fill appears as a marker on the chart.</p>}
     </section>
     <div className="relative min-h-[320px] flex-1 p-2">
-      {data?.candles.length ? <CandleChart candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onPlaceTrigger={(price) => {
+      {data?.candles.length ? <CandleChart candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onStopDrop={(lineId, price) => {
+        const side = lineId.replace(/^(position|stop)-/, '') as 'long' | 'short';
+        if (side === 'long' || side === 'short') setPendingStop({ side, price: Number(price.toFixed(6)) });
+      }} onPlaceTrigger={(price) => {
         if (data.currentPrice === null) return;
         onPlaceTrigger(price, data.currentPrice);
         setPlacing(false);
       }} /> : <div className="flex h-full min-h-[300px] items-center justify-center text-sm text-muted-foreground">Loading public Kraken candles…</div>}
     </div>
+    {pendingStop && <div role="dialog" aria-label="Confirm stop level" className="mx-3 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
+      <span>Preview {pendingStop.side.toUpperCase()} stop at <strong>${pendingStop.price.toLocaleString(undefined, { maximumFractionDigits: 6 })}</strong> for the remaining position.</span>
+      <span className="flex gap-2"><button type="button" className="rounded border px-2 py-1" onClick={() => setPendingStop(null)}>Discard</button><button type="button" className="rounded bg-amber-800 px-2 py-1 text-white disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void confirmStop()}>{orderPending ? 'Saving…' : 'Confirm stop'}</button></span>
+    </div>}
     <details className="border-t px-4 py-3 text-sm">
       <summary className="cursor-pointer font-semibold">Place a resting paper limit order</summary>
       <form onSubmit={(event) => void submitLimitOrder(event)} className="mt-3 flex flex-wrap items-end gap-2">

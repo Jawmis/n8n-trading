@@ -14,9 +14,11 @@ import { timingSafeEqual } from 'node:crypto';
 import { parsePagination } from './api-validation';
 import { workflowAccess, workflowRole, workflowSnapshot } from './workflow-access';
 import { createRateLimitMiddleware } from './rate-limit';
-import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, PaperLimitOrderModel, resetPaperPortfolio, currentPriceMaxAgeMs, PAPER_ASSETS, quoteIsFresh, submitPaperFill } from '../shared/paper-portfolio';
+import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, PaperLimitOrderModel, PaperPositionStopModel, resetPaperPortfolio, currentPriceMaxAgeMs, PAPER_ASSETS, quoteIsFresh, submitPaperFill } from '../shared/paper-portfolio';
 import { getKrakenCandles, KRAKEN_OHLC_INTERVALS, type KrakenOhlcInterval } from '../shared/kraken-feed';
 import { cancelPaperLimitOrder, listPaperLimitOrders, placePaperLimitOrder } from '../shared/paper-limit-orders';
+import { cancelOpenWorkflowLimitOrders } from '../shared/paper-limit-orders';
+import { deletePaperPositionStop, listPaperPositionStops, setPaperPositionStop } from '../shared/paper-position-stops';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const MONGO_URL = process.env.MONGO_URL;
@@ -136,6 +138,35 @@ app.post("/workflow/:workflowId/paper-position/close", authMiddleware, async (re
         const result = await submitPaperFill({ userId: String(req.userId), workflowId: String(workflow._id), nodeId: `position-close:${crypto.randomUUID()}`, asset: parsed.data.asset, side: parsed.data.side === "long" ? "short" : "long", quantity: parsed.data.quantity, reduceOnly: true, quote: quote as any });
         res.json(result.result);
     } catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not close paper position" }); }
+});
+
+app.get("/workflow/:workflowId/paper-position/stops", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const asset = z.enum(PAPER_ASSETS).safeParse(req.query.asset);
+    if (!asset.success) { res.status(400).json({ message: "Choose a supported asset" }); return; }
+    const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, userId: req.userId }).select("_id").lean();
+    if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+    res.json(await listPaperPositionStops(String(req.userId), asset.data));
+});
+
+app.put("/workflow/:workflowId/paper-position/stops", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const parsed = z.object({ asset: z.enum(PAPER_ASSETS), side: z.enum(["long", "short"]), stopPrice: z.string().min(1) }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ message: "Enter a valid position stop" }); return; }
+    const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, userId: req.userId }).select("_id").lean();
+    if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+    try { res.json(await setPaperPositionStop({ userId: String(req.userId), workflowId: String(workflow._id), ...parsed.data })); }
+    catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not set position stop" }); }
+});
+
+app.delete("/workflow/:workflowId/paper-position/stops", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const parsed = z.object({ asset: z.enum(PAPER_ASSETS), side: z.enum(["long", "short"]) }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ message: "Choose a valid position stop" }); return; }
+    const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, userId: req.userId }).select("_id").lean();
+    if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+    try { await deletePaperPositionStop(String(req.userId), parsed.data.asset, parsed.data.side); res.status(204).send(); }
+    catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not remove position stop" }); }
 });
 
 app.get("/workflow/:workflowId/paper-limit-orders", authMiddleware, async (req, res) => {
@@ -508,6 +539,7 @@ app.put("/workflow/:workflowId/enabled", authMiddleware, async (req, res) => {
     const workflow = await WorkflowModel.findOneAndUpdate({ _id: existing._id, userId: req.userId, revision: parsed.data.revision }, { $set: { enabled: parsed.data.enabled }, $inc: { revision: 1 } }, { returnDocument: "after" });
     if (!workflow) { res.status(409).json({ message: "Workflow changed. Reload before changing status." }); return; }
     await recordWorkflowAudit(req.userId, workflow._id, workflow.enabled ? "workflow.enabled" : "workflow.paused");
+    if (!workflow.enabled) await cancelOpenWorkflowLimitOrders(String(req.userId), String(workflow._id));
     res.json({ revision: workflow.revision, enabled: workflow.enabled });
 });
 
@@ -880,7 +912,7 @@ export async function startServer() {
         throw new Error("MONGO_URL, JWT_SECRET, and CREDENTIAL_ENCRYPTION_KEY are required");
     }
     await mongoose.connect(MONGO_URL);
-    await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), RuntimeAuditModel.init(), PaperAccountModel.init(), PaperLedgerModel.init(), PaperLimitOrderModel.init(), PaperCycleArchiveModel.init(), MarketQuoteModel.init(), MarketFeedStatusModel.init()]);
+    await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), RuntimeAuditModel.init(), PaperAccountModel.init(), PaperLedgerModel.init(), PaperLimitOrderModel.init(), PaperPositionStopModel.init(), PaperCycleArchiveModel.init(), MarketQuoteModel.init(), MarketFeedStatusModel.init()]);
     server = app.listen({ port: Number(process.env.PORT || 3000), ...(process.env.HOST ? { host: process.env.HOST } : {}) });
     return server;
 }

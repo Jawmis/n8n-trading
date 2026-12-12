@@ -15,7 +15,7 @@ import {
 } from 'lightweight-charts';
 import type { MarketCandle, MarketInterval, WorkflowPaperFill } from '@/lib/http';
 
-export type ChartPriceLine = { id: string; price: number; color: string; title: string; dashed?: boolean };
+export type ChartPriceLine = { id: string; price: number; color: string; title: string; dashed?: boolean; draggable?: boolean };
 
 type CandleChartProps = {
   candles: MarketCandle[];
@@ -24,9 +24,10 @@ type CandleChartProps = {
   fills: WorkflowPaperFill[];
   placingTrigger: boolean;
   onPlaceTrigger: (price: number) => void;
+  onStopDrop: (lineId: string, price: number) => void;
 };
 
-export function CandleChart({ candles, interval, lines, fills, placingTrigger, onPlaceTrigger }: CandleChartProps) {
+export function CandleChart({ candles, interval, lines, fills, placingTrigger, onPlaceTrigger, onStopDrop }: CandleChartProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null);
   const candleSeriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addSeries']> | null>(null);
@@ -34,10 +35,12 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
   const placeTriggerRef = useRef(onPlaceTrigger);
   const placingTriggerRef = useRef(placingTrigger);
   const priceLinesRef = useRef(lines);
+  const stopDropRef = useRef(onStopDrop);
   const intervalSeconds = interval * 60;
 
   useEffect(() => { placeTriggerRef.current = onPlaceTrigger; }, [onPlaceTrigger]);
   useEffect(() => { placingTriggerRef.current = placingTrigger; }, [placingTrigger]);
+  useEffect(() => { stopDropRef.current = onStopDrop; }, [onStopDrop]);
   priceLinesRef.current = lines;
 
   useEffect(() => {
@@ -77,10 +80,45 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
       const price = candleSeries.coordinateToPrice(event.point.y);
       if (price !== null && Number.isFinite(price) && price > 0) placeTriggerRef.current(price);
     });
+    let draggedStopId: string | null = null;
+    let previewLine: ReturnType<typeof candleSeries.createPriceLine> | null = null;
+    const move = (event: PointerEvent) => {
+      if (!draggedStopId || !host) return;
+      const rect = host.getBoundingClientRect();
+      const price = candleSeries.coordinateToPrice(event.clientY - rect.top);
+      if (price === null || !Number.isFinite(price) || price <= 0) return;
+      if (previewLine) candleSeries.removePriceLine(previewLine);
+      previewLine = candleSeries.createPriceLine({ price, color: '#f59e0b', lineWidth: 3, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: 'Stop preview · confirm below' });
+      host.style.cursor = 'ns-resize';
+    };
+    const finish = (event: PointerEvent) => {
+      if (!draggedStopId || !host) return;
+      const rect = host.getBoundingClientRect();
+      const price = candleSeries.coordinateToPrice(event.clientY - rect.top);
+      const lineId = draggedStopId;
+      draggedStopId = null;
+      host.style.cursor = '';
+      if (previewLine) candleSeries.removePriceLine(previewLine);
+      previewLine = null;
+      if (price !== null && Number.isFinite(price) && price > 0) stopDropRef.current(lineId, price);
+    };
+    const startDrag = (event: PointerEvent) => {
+      if (event.button !== 0 || placingTriggerRef.current || !host) return;
+      const rect = host.getBoundingClientRect();
+      const y = event.clientY - rect.top;
+      const nearest = priceLinesRef.current.filter((line) => line.draggable).map((line) => ({ line, coordinate: candleSeries.priceToCoordinate(line.price) })).filter((item) => item.coordinate !== null).sort((a, b) => Math.abs(a.coordinate! - y) - Math.abs(b.coordinate! - y))[0];
+      if (nearest && Math.abs(nearest.coordinate! - y) <= 14) { draggedStopId = nearest.line.id; event.preventDefault(); }
+    };
+    host.addEventListener('pointerdown', startDrag);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
     volumeSeriesRef.current = volumeSeries;
     return () => {
+      host.removeEventListener('pointerdown', startDrag);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;

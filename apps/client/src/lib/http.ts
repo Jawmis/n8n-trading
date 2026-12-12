@@ -282,6 +282,18 @@ export async function apiClosePaperPosition(workflowId: string, body: { asset: s
   const res = await api.post<Record<string, unknown>>(`/workflow/${workflowId}/paper-position/close`, body);
   return res.data;
 }
+export type PaperPositionStop = { id: string; workflowId: string; asset: string; side: 'long' | 'short'; stopPrice: string; quantity: string; status: 'active' | 'triggering'; triggeredAt: string | null };
+export async function apiListPaperPositionStops(workflowId: string, asset: string): Promise<PaperPositionStop[]> {
+  const res = await api.get<PaperPositionStop[]>(`/workflow/${workflowId}/paper-position/stops`, { params: { asset } });
+  return res.data;
+}
+export async function apiSetPaperPositionStop(workflowId: string, body: { asset: string; side: 'long' | 'short'; stopPrice: string }): Promise<PaperPositionStop> {
+  const res = await api.put<PaperPositionStop>(`/workflow/${workflowId}/paper-position/stops`, body);
+  return res.data;
+}
+export async function apiDeletePaperPositionStop(workflowId: string, body: { asset: string; side: 'long' | 'short' }): Promise<void> {
+  await api.delete(`/workflow/${workflowId}/paper-position/stops`, { data: body });
+}
 
 export async function apiResetPaperPortfolio(): Promise<void> {
   await api.post('/paper/portfolio/reset', { confirm: true });

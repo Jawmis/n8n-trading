@@ -99,6 +99,11 @@ export async function cancelPaperLimitOrder(userId: string, orderId: string) {
   return orderView(cancelled);
 }
 
+export async function cancelOpenWorkflowLimitOrders(userId: string, workflowId: string) {
+  const orders = await PaperLimitOrderModel.find({ userId: new mongoose.Types.ObjectId(userId), workflowId, status: "open" }).select("_id").lean();
+  for (const order of orders) await cancelPaperLimitOrder(userId, String(order._id)).catch(() => undefined);
+}
+
 async function rejectClaimedOrder(order: Record<string, any>, reason: string) {
   const session = await mongoose.startSession();
   try {

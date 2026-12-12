@@ -88,6 +88,16 @@ const PaperLimitOrderSchema = new Schema({
 PaperLimitOrderSchema.index({ status: 1, createdAt: 1 });
 PaperLimitOrderSchema.index({ userId: 1, workflowId: 1, createdAt: -1 });
 
+const PaperPositionStopSchema = new Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: "Users" },
+  workflowId: { type: String, required: true }, cycleId: { type: String, required: true },
+  asset: { type: String, required: true, enum: PAPER_ASSETS }, side: { type: String, required: true, enum: ["long", "short"] },
+  stopPriceMicros: { type: String, required: true }, quantityAtoms: { type: String, required: true },
+  status: { type: String, required: true, enum: ["active", "triggering"] }, triggeredAt: { type: Date },
+}, { timestamps: true });
+PaperPositionStopSchema.index({ userId: 1, asset: 1, side: 1, cycleId: 1 }, { unique: true });
+PaperPositionStopSchema.index({ status:  1 });
+
 const PaperCycleArchiveSchema = new Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: "Users" },
   cycleId: { type: String, required: true },
@@ -124,6 +134,7 @@ function model(name: string, schema: Schema) {
 export const PaperAccountModel = model("PaperAccounts", PaperAccountSchema);
 export const PaperLedgerModel = model("PaperLedger", PaperLedgerSchema);
 export const PaperLimitOrderModel = model("PaperLimitOrders", PaperLimitOrderSchema);
+export const PaperPositionStopModel = model("PaperPositionStops", PaperPositionStopSchema);
 export const PaperCycleArchiveModel = model("PaperCycleArchives", PaperCycleArchiveSchema);
 export const MarketQuoteModel = model("MarketQuotes", MarketQuoteSchema);
 export const MarketFeedStatusModel = model("MarketFeedStatus", MarketFeedStatusSchema);
@@ -324,6 +335,7 @@ export async function resetPaperPortfolio(userId: string) {
         $inc: { version: 1 },
       }, { session });
       await PaperLimitOrderModel.updateMany({ userId: userObjectId, cycleId: current.cycleId, status: { $in: ["open", "filling"] } }, { $set: { status: "cancelled", completedAt: new Date(), rejectReason: "Paper portfolio reset" } }, { session });
+      await PaperPositionStopModel.deleteMany({ userId: userObjectId, cycleId: current.cycleId }, { session });
       response = { cycleId: nextCycleId, balance: scaledToDecimal(seed, USD_DECIMALS) };
     });
   } finally {
@@ -438,6 +450,12 @@ export async function submitPaperFill(input: {
         $inc: { version: 1 },
       }, { session });
       if (accountUpdate.matchedCount !== 1) throw new Error("Paper account changed concurrently; retry the order");
+      for (const side of ["long", "short"] as const) {
+        const position = positions.find((item) => item.asset === input.asset && item.side === side);
+        const stopFilter = { userId: userObjectId, cycleId: current.cycleId, asset: input.asset, side, status: "active" };
+        if (position) await PaperPositionStopModel.updateOne(stopFilter, { $set: { quantityAtoms: position.quantityAtoms } }, { session });
+        else await PaperPositionStopModel.deleteOne(stopFilter, { session });
+      }
       const result = {
         mode: "paper",
         source: "Kraken public spot ticker",
