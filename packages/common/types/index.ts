@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SUPPORTED_ASSETS } from "../metadata";
 
-export const SignupSchema = z.object({ username: z.string().min(3).max(50), password: z.string().min(12).max(256) });
+export const SignupSchema = z.object({ username: z.string().min(3).max(50), password: z.string().min(12).max(256), invitationCode: z.string().min(1).max(256) }).strict();
 export const SigninSchema = z.object({ username: z.string().min(3).max(50), password: z.string().min(1).max(256) });
 
 const PositionSchema = z.object({ x: z.number().finite(), y: z.number().finite() }).strict();
@@ -22,8 +22,8 @@ export const CreateWorkflowSchema = z.object({
     edges: z.array(EdgeSchema).max(500),
 }).strict();
 export const UpdateWorkflowSchema = CreateWorkflowSchema.extend({ revision: z.number().int().nonnegative() });
-const TimerMetadataSchema = z.object({ time: z.number().finite().positive() }).strict();
-const PriceTriggerMetadataSchema = z.object({ asset: z.enum(SUPPORTED_ASSETS), price: z.number().finite().positive(), decimals: z.number().int().nonnegative().optional() }).strict();
+const TimerMetadataSchema = z.object({ time: z.number().finite().positive(), maxRuns: z.number().int().positive().max(100).optional() }).strict();
+const PriceTriggerMetadataSchema = z.object({ asset: z.enum(SUPPORTED_ASSETS), price: z.number().finite().positive(), decimals: z.number().int().nonnegative().optional(), direction: z.enum(["ABOVE", "BELOW"]).optional() }).strict();
 const TradingMetadataSchema = z.object({ type: z.enum(["LONG", "SHORT"]), qty: z.number().finite().positive(), symbol: z.enum(SUPPORTED_ASSETS), leverage: z.number().finite().positive().optional(), price: z.number().finite().positive().optional(), reduceOnly: z.boolean().optional() }).strict();
 
 function validateNodeMetadata(node: z.infer<typeof NodeSchema>) {

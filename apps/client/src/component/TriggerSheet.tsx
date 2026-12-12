@@ -18,8 +18,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select"
-import { useState } from "react";
-import { SUPPORTED_ASSETS } from "common/types";
+import { useEffect, useState } from "react";
 import type { PriceTriggerMetadata, TimerNodeMetadata } from "common/types";
 import { validateEditorNode } from "@/lib/editor-validation";
 
@@ -31,6 +30,10 @@ const SUPPORTED_TRIGGERS = [{
     id: "timer",
     title: "Timer",
     description: "Run this trigger every x seconds/minutes."
+}, {
+    id: "price-trigger",
+    title: "Price crossing",
+    description: "Start when the selected market crosses a price level."
 }]
 
 
@@ -39,31 +42,37 @@ export const TriggerSheet = ({
     onClose,
     initialKind,
     initialMetadata,
+    selectedAsset,
 }: {
     onSelect: (kind: NodeKind, metadata: NodeMetadata) => void,
     onClose?: () => void,
     initialKind?: NodeKind,
     initialMetadata?: Partial<PriceTriggerMetadata & TimerNodeMetadata>,
+    selectedAsset?: PriceTriggerMetadata['asset'],
 }
 ) => {
+    const activeAsset = selectedAsset ?? 'BTC';
     const [metadeta, setMetadata] = useState<Partial<PriceTriggerMetadata & TimerNodeMetadata>>(initialMetadata ?? {
         time: 3600
     });
     const [selectedTrigger, setSelectedTrigger] = useState(initialKind ?? SUPPORTED_TRIGGERS[0].id);
     const [validationError, setValidationError] = useState<string | null>(null);
+    useEffect(() => {
+        if (selectedTrigger === 'price-trigger') setMetadata((current) => ({ ...current, asset: activeAsset }));
+    }, [activeAsset, selectedTrigger]);
     return <Sheet open={true} onOpenChange={(open) => { if (!open) onClose?.(); }}>
 
         <SheetContent className="sm:max-w-md">
             <SheetHeader>
                 <SheetTitle className="text-xl font-semibold">Select Trigger</SheetTitle>
                 <SheetDescription className="text-sm text-muted-foreground">
-                    Configure the timer in seconds. Price triggers are unavailable until a production market-data feed is configured.
+                    Timer and price triggers use the local simulator. Price thresholds compare against Kraken's last traded spot price.
                 </SheetDescription>
             </SheetHeader>
             <div className="mt-6 space-y-4">
                 <div className="space-y-2">
                     <div className="text-sm font-medium">Trigger Type</div>
-                    <Select value={selectedTrigger} onValueChange={(value) => { setSelectedTrigger(value); setMetadata(value === 'timer' ? { time: 3600 } : {}); }}>
+                    <Select value={selectedTrigger} onValueChange={(value) => { setSelectedTrigger(value); setMetadata(value === 'timer' ? { time: 3600 } : { asset: activeAsset, direction: 'ABOVE' }); }}>
                         <SelectTrigger className="w-full">
                             <SelectValue placeholder="Trigger" />
                         </SelectTrigger>
@@ -86,29 +95,21 @@ export const TriggerSheet = ({
                 }
                 {selectedTrigger === "price-trigger" && <div className="space-y-4 rounded-lg border border-border p-4">
                     <div className="space-y-2">
-                        <div className="text-sm font-medium">Price</div>
-                        <Input type="number" min="0.000001" step="any" value={metadeta.price ?? ""} onChange={(e) => setMetadata((m) => ({
+                        <div className="text-sm font-medium">Trigger price (USD)</div>
+                        <Input aria-label="Trigger price" type="number" min="0.000001" step="any" value={metadeta.price ?? ""} onChange={(e) => setMetadata((m) => ({
                             ...m,
                             price: Number(e.target.value)
                         }))}></Input>
                     </div>
                     <div className="space-y-2">
-                        <div className="text-sm font-medium">Asset</div>
-                        <Select value={metadeta.asset} onValueChange={(value) => setMetadata((metadeta) => ({
-                            ...metadeta,
-                            asset: value
-                        }))}>
-                            <SelectTrigger className="w-full">
-                                <SelectValue placeholder="Select an asset." />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectGroup>
-                                    {SUPPORTED_ASSETS.map((id) => <>
-                                        <SelectItem key={id} value={id}>{id}</SelectItem>
-
-                                    </>)}
-                                </SelectGroup>
-                            </SelectContent>
+                        <div className="text-sm font-medium">Market</div>
+                        <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm">{activeAsset} <span className="text-xs text-muted-foreground">Follows chart selection</span></div>
+                    </div>
+                    <div className="space-y-2">
+                        <div className="text-sm font-medium">Crossing direction</div>
+                        <Select value={metadeta.direction ?? 'ABOVE'} onValueChange={(value) => setMetadata((current) => ({ ...current, direction: value as PriceTriggerMetadata['direction'] }))}>
+                            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                            <SelectContent><SelectGroup><SelectItem value="ABOVE">Cross above</SelectItem><SelectItem value="BELOW">Cross below</SelectItem></SelectGroup></SelectContent>
                         </Select>
                     </div>
                 </div>}
@@ -120,7 +121,7 @@ export const TriggerSheet = ({
                     if (error) return;
                     onSelect(
                         selectedTrigger as NodeKind,
-                        metadeta as NodeMetadata
+                        { ...metadeta, asset: activeAsset, direction: metadeta.direction ?? 'ABOVE' } as NodeMetadata
                     )
                 }} type="submit" className="w-full">{initialKind ? "Update Trigger" : "Create Trigger"}</Button>
                 {validationError && <p role="alert" className="text-sm text-red-600">{validationError}</p>}

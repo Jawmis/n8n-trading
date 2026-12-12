@@ -1,8 +1,13 @@
 import mongoose from "mongoose";
-import { ExecutionModel, WorkflowModel } from "db/client";
+import { ExecutionModel, RequestLimitModel, RuntimeControlModel, WorkflowModel } from "db/client";
 import { executeWorkflow, type WorkflowLike } from "./execute";
 import { crossedThreshold, freshPrice, type PriceDirection, type PriceQuote } from "./price";
 import { SUPPORTED_ASSETS } from "common/types";
+import { KrakenSpotFeed } from "../shared/kraken-feed";
+import { currentPriceMaxAgeMs, PaperLimitOrderModel } from "../shared/paper-portfolio";
+import { fillEligiblePaperLimitOrders } from "../shared/paper-limit-orders";
+import { PaperPositionStopModel } from "../shared/paper-portfolio";
+import { processPaperPositionStops } from "../shared/paper-position-stops";
 
 export const POLL_INTERVAL_MS = 2_000;
 export const MAX_JOB_ATTEMPTS = 3;
@@ -21,6 +26,7 @@ function startHealthServer() {
   const port = Number(process.env.EXECUTOR_HEALTH_PORT ?? 3001);
   healthServer = Bun.serve({
     port,
+    hostname: process.env.EXECUTOR_HEALTH_HOST ?? "0.0.0.0",
     fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/healthz") return Response.json({ status: "ok" });
@@ -66,12 +72,18 @@ async function enqueueTimerJobs(now: number) {
     if (trigger.type === "price-trigger") {
       const feed = priceFeed();
       const metadata = trigger.data?.metadata ?? {};
-      if (!feed || typeof metadata.asset !== "string" || !SUPPORTED_ASSETS.includes(metadata.asset) || typeof metadata.price !== "number") continue;
+      const key = `${workflow._id}:${trigger.id}`;
+      if (!feed || typeof metadata.asset !== "string" || !SUPPORTED_ASSETS.includes(metadata.asset) || typeof metadata.price !== "number") {
+        await WorkflowModel.updateOne({ _id: workflow._id }, { $unset: { [`priceState.${trigger.id}`]: 1 } });
+        continue;
+      }
       try {
-        const quote = freshPrice(await feed.getPrice(metadata.asset), now, Number(process.env.PRICE_FEED_MAX_AGE_MS ?? 30_000));
-        if (!quote) continue;
+        const quote = freshPrice(await feed.getPrice(metadata.asset), now, currentPriceMaxAgeMs());
+        if (!quote) {
+          await WorkflowModel.updateOne({ _id: workflow._id }, { $unset: { [`priceState.${trigger.id}`]: 1 } });
+          continue;
+        }
         const current = quote.price;
-        const key = `${workflow._id}:${trigger.id}`;
         const previous = workflow.priceState?.[trigger.id];
         await WorkflowModel.updateOne({ _id: workflow._id }, { $set: { [`priceState.${trigger.id}`]: current } });
         if (previous === undefined || !crossedThreshold(previous, current, metadata.price, metadata.direction as PriceDirection | undefined)) continue;
@@ -79,12 +91,21 @@ async function enqueueTimerJobs(now: number) {
         await ExecutionModel.create({ workflowId: workflow._id, kind: "price", status: "pending", activeKey: String(workflow._id), snapshot: stored.published, workflowRevision: stored.published.revision, queueKey: `${key}:${Math.floor(quote.timestamp / PRICE_EVENT_BUCKET_MS)}` });
         priceTriggerJobsEnqueued += 1;
       } catch (error) {
+        await WorkflowModel.updateOne({ _id: workflow._id }, { $unset: { [`priceState.${trigger.id}`]: 1 } }).catch(() => undefined);
         if ((error as { code?: number })?.code !== 11000) console.error("[executor] price trigger enqueue failed", error);
       }
       continue;
     }
     if (!isTimerTrigger(trigger)) continue;
     const seconds = Number(trigger.data?.metadata?.time);
+    const maxRuns = Number(trigger.data?.metadata?.maxRuns);
+    if (Number.isInteger(maxRuns) && maxRuns > 0) {
+      const completedRuns = await ExecutionModel.countDocuments({ workflowId: workflow._id, workflowRevision: workflow.revision, status: "success" });
+      if (completedRuns >= maxRuns) {
+        await WorkflowModel.updateOne({ _id: workflow._id, enabled: true, revision: workflow.revision }, { $set: { enabled: false } });
+        continue;
+      }
+    }
     if (!timerIsDue(await ExecutionModel.findOne({ workflowId: workflow._id }).sort({ startTime: -1 }), seconds, now)) continue;
     const slot = Math.floor(now / (seconds * 1_000));
     try {
@@ -104,16 +125,29 @@ async function enqueueTimerJobs(now: number) {
 }
 
 async function claimAndStartJob(now: number): Promise<boolean> {
+  const expiredLease = { status: "running" as const, leaseUntil: { $lte: new Date(now) } };
+  const uncertainStatuses = ["submitting", "uncertain"] as const;
   await ExecutionModel.updateMany(
-    {
-      status: "running",
-      leaseUntil: { $lte: new Date(now) },
-    },
+    { ...expiredLease, results: { $elemMatch: { status: { $in: uncertainStatuses } } } },
     {
       $set: {
         status: "failure",
         endTime: new Date(now),
-        error: "Worker lease expired. Reconcile broker orders before retrying.",
+        error: "Worker lease expired with an uncertain broker order. Reconcile before another run.",
+        "results.$[order].status": "uncertain",
+        "results.$[order].error": "Broker outcome is uncertain. Reconcile this order before retrying.",
+      },
+      $unset: { leaseUntil: 1 },
+    },
+    { arrayFilters: [{ "order.status": "submitting" }] },
+  );
+  await ExecutionModel.updateMany(
+    { ...expiredLease, results: { $not: { $elemMatch: { status: { $in: uncertainStatuses } } } } },
+    {
+      $set: {
+        status: "failure",
+        endTime: new Date(now),
+        error: "Worker lease expired before an uncertain broker submission.",
         leaseUntil: null,
       },
       $unset: { queueKey: 1, activeKey: 1 },
@@ -146,6 +180,8 @@ async function claimAndStartJob(now: number): Promise<boolean> {
 export async function pollOnce(now = Date.now()): Promise<number> {
   pollCount += 1;
   await enqueueTimerJobs(now);
+  await fillEligiblePaperLimitOrders();
+  await processPaperPositionStops();
   let started = 0;
   while (!stopping && activeJobs.size < 10 && await claimAndStartJob(now)) started += 1;
   jobsStarted += started;
@@ -155,7 +191,14 @@ export async function pollOnce(now = Date.now()): Promise<number> {
 export async function startPolling() {
   const mongoUrl = process.env.MONGO_URL;
   if (!mongoUrl) throw new Error("MONGO_URL is required");
+  if (process.env.TRADING_MODE === "live" || process.env.LIVE_TRADING_ENABLED === "true") throw new Error("Live trading is disabled in this local paper release");
   await mongoose.connect(mongoUrl);
+  await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), PaperLimitOrderModel.init(), PaperPositionStopModel.init()]);
+  const marketFeed = new KrakenSpotFeed();
+  const globals = globalThis as typeof globalThis & { PRICE_FEED?: PriceFeed; PAPER_PRICE_FEED?: KrakenSpotFeed };
+  globals.PRICE_FEED = marketFeed;
+  globals.PAPER_PRICE_FEED = marketFeed;
+  await marketFeed.start();
   console.log("[executor] connected to MongoDB");
   startHealthServer();
   const stop = () => { stopping = true; };
@@ -166,6 +209,7 @@ export async function startPolling() {
     if (!stopping) await sleep(POLL_INTERVAL_MS);
   }
   healthServer?.stop();
+  marketFeed.stop();
   await Promise.allSettled([...activeJobs]);
   await mongoose.disconnect();
 }
