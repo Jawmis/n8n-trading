@@ -14,10 +14,12 @@ import { timingSafeEqual } from 'node:crypto';
 import { parsePagination } from './api-validation';
 import { workflowAccess, workflowRole, workflowSnapshot } from './workflow-access';
 import { createRateLimitMiddleware } from './rate-limit';
+import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, resetPaperPortfolio } from '../shared/paper-portfolio';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const MONGO_URL = process.env.MONGO_URL;
 const CREDENTIAL_ENCRYPTION_KEY = process.env.CREDENTIAL_ENCRYPTION_KEY;
+const PAPER_ONLY_RELEASE = true;
 
 const CredentialPayloadSchema = z.object({
     provider: z.literal("lighter"),
@@ -101,13 +103,33 @@ app.get("/metrics", (_req, res) => {
     ].join("\n"));
 });
 app.get("/trading/status", authMiddleware, (_req, res) => {
-    const paper = process.env.TRADING_MODE !== "live";
-    const baseLimitsReady = Number(process.env.MAX_ORDER_QUANTITY) > 0 && Number(process.env.MAX_ORDER_NOTIONAL) > 0;
     void RuntimeControlModel.findById("trading").select("killSwitch").lean().then((control) => {
         const killSwitch = process.env.TRADING_KILL_SWITCH === "true" || control?.killSwitch === true;
-        const limitsReady = baseLimitsReady && (paper || (Number(process.env.MAX_POSITION_NOTIONAL) > 0 && Number(process.env.MAX_ORDERS_PER_MINUTE) > 0));
-        res.json({ mode: paper ? "paper" : "live", priceSource: paper ? "fixed-demo-reference" : "broker", killSwitch, ready: limitsReady && !killSwitch && (paper || process.env.LIVE_TRADING_ENABLED === "true") });
+        void MarketFeedStatusModel.findById("kraken-spot").select("status lastSuccessAt").lean().then((feed) => {
+            const capturedAt = feed?.lastSuccessAt ? new Date(feed.lastSuccessAt) : null;
+            const maxAge = Number(process.env.PRICE_FEED_MAX_AGE_MS ?? 10_000);
+            const feedReady = !!capturedAt && Date.now() >= capturedAt.getTime() && Date.now() - capturedAt.getTime() <= maxAge;
+            res.json({ mode: "paper", priceSource: "kraken-spot", killSwitch, ready: feedReady && !killSwitch, marketData: { status: feedReady ? "healthy" : feed?.status ?? "connecting", capturedAt } });
+        }).catch(() => res.status(503).json({ message: "Market data status is temporarily unavailable" }));
     }).catch(() => res.status(503).json({ message: "Trading status is temporarily unavailable" }));
+});
+
+app.get("/paper/portfolio", authMiddleware, async (req, res) => {
+    try {
+        res.json(await getPaperPortfolio(String(req.userId)));
+    } catch {
+        res.status(503).json({ message: "Paper portfolio is temporarily unavailable" });
+    }
+});
+
+app.post("/paper/portfolio/reset", authMiddleware, async (req, res) => {
+    const parsed = z.object({ confirm: z.literal(true) }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ message: "Confirm the portfolio reset" }); return; }
+    try {
+        res.json(await resetPaperPortfolio(String(req.userId)));
+    } catch {
+        res.status(503).json({ message: "Paper portfolio could not be reset" });
+    }
 });
 
 app.post("/operator/trading/kill-switch", async (req, res) => {
@@ -383,7 +405,7 @@ app.post("/workflow/:workflowId/publish", authMiddleware, async (req, res) => {
         edges: stored.edges,
     });
     if (!graph.success) { res.status(400).json({ message: graph.message }); return; }
-    if (graph.data.nodes.some((node) => node.type === "price-trigger")) { res.status(409).json({ message: "Price triggers require a production market-data feed and are not available in this release" }); return; }
+    if (graph.data.nodes.some((node) => node.type === "price-trigger") && process.env.TRADING_MODE === "live") { res.status(409).json({ message: "Live trading is disabled in this local paper release" }); return; }
     for (const node of process.env.TRADING_MODE === "live" ? graph.data.nodes.filter((node) => node.data.kind === "ACTION") : []) {
         if (!node.credentialId || !mongoose.isValidObjectId(node.credentialId) || !await CredentialModel.exists({ _id: node.credentialId, userId: req.userId, revokedAt: null })) {
             res.status(400).json({ message: `Choose an active owner credential for node ${node.id}` }); return;
@@ -410,6 +432,7 @@ app.put("/workflow/:workflowId/enabled", authMiddleware, async (req, res) => {
 });
 
 app.put("/workflow/:workflowId/members", authMiddleware, async (req, res) => {
+    if (PAPER_ONLY_RELEASE) { res.status(410).json({ message: "Workflow sharing is disabled in the local paper release" }); return; }
     if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
     const parsed = z.object({ username: z.string().min(3).max(50), role: z.enum(["editor", "viewer", "remove"]) }).strict().safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ message: "Invalid member" }); return; }
@@ -470,6 +493,10 @@ app.delete("/workflow/:workflowId", authMiddleware, async (req, res) => {
     await recordWorkflowAudit(req.userId, deleted._id, "workflow.deleted", { name: deleted.name });
     await ExecutionModel.updateMany({ workflowId: deleted._id, status: { $in: ["pending", "running"] } }, { $set: { status: "cancelled", endTime: new Date(), error: "Workflow deleted" }, $unset: { queueKey: 1, activeKey: 1 } });
     res.status(204).send();
+});
+
+app.use("/credentials", authMiddleware, (_req, res) => {
+    res.status(410).json({ message: "Broker credentials are disabled in the local paper release" });
 });
 
 app.post("/credentials", authMiddleware, async (req, res) => {
@@ -766,12 +793,15 @@ app.use(errorHandler);
 
 let server: ReturnType<typeof app.listen> | undefined;
 export async function startServer() {
+    if (PAPER_ONLY_RELEASE && (process.env.TRADING_MODE === "live" || process.env.LIVE_TRADING_ENABLED === "true")) {
+        throw new Error("This local paper release cannot start with live trading enabled");
+    }
     if (!MONGO_URL || !JWT_SECRET || !CREDENTIAL_ENCRYPTION_KEY) {
         throw new Error("MONGO_URL, JWT_SECRET, and CREDENTIAL_ENCRYPTION_KEY are required");
     }
     await mongoose.connect(MONGO_URL);
-    await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), RuntimeAuditModel.init()]);
-    server = app.listen(process.env.PORT || 3000);
+    await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), RuntimeAuditModel.init(), PaperAccountModel.init(), PaperLedgerModel.init(), PaperCycleArchiveModel.init(), MarketQuoteModel.init(), MarketFeedStatusModel.init()]);
+    server = app.listen({ port: Number(process.env.PORT || 3000), ...(process.env.HOST ? { host: process.env.HOST } : {}) });
     return server;
 }
 

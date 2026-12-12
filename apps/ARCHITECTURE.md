@@ -1,0 +1,34 @@
+# Application architecture
+
+## Current scope
+
+This is a local-only paper trading build for one developer. The client, API, and executor run under Bun on the Mac. Docker runs only MongoDB 8.0 as a single node replica set (`rs0`) with a named data volume and a loopback-only port. The replica set is required because account, ledger, and execution updates use Mongo transactions. The app uses synthetic fills and Kraken's public spot ticker as a reference feed; no private exchange API keys are used and no orders leave the application.
+
+## Components and data flow
+
+```mermaid
+flowchart LR
+  UI[React and Vite client] -->|authenticated HTTP| API[Bun and Express API]
+  EX[Bun executor] -->|workflow claims and results| DB[(MongoDB rs0)]
+  API --> DB
+  EX -->|public ticker polling| K[Kraken public spot ticker]
+  EX -->|quote snapshots| DB
+  UI -->|portfolio, activity, and freshness| API
+  EX -->|atomic account, ledger, and execution transaction| DB
+```
+
+`dev-local.ts` provisions ignored local secrets and the invitation code, starts MongoDB, initializes its replica set, and launches the three Bun processes. `local-paper-compose.yml` defines the single MongoDB service. `shared/kraken-feed.ts` polls BTC/USD, ETH/USD, and SOL/USD. `shared/paper-portfolio.ts` owns fixed-precision accounting, portfolio reads/resets, the append-only paper ledger, and short loss-limit closures. The API serves account state and reset controls. The executor evaluates price triggers against Kraken last trade, requires a fresh quote for order execution, and commits each paper fill with account and execution results in one database transaction.
+
+## Paper accounting
+
+Money is stored as integer USD micros and quantity as integer atoms; decimal strings are used at API boundaries. Long entries execute against ask plus configured slippage, short entries against bid minus slippage. Long exits use bid less slippage, short exits ask plus slippage. Estimated fees apply on entry and exit. Buying power equals cash less reserved opening notional; the order's notional plus estimated fee must fit available buying power. There is no leverage, partial fill, borrowing, funding, or cash transfer.
+
+Synthetic short opening notional is reserved as its loss budget. On fresh quote refresh, the executor estimates the buy-to-close amount including close fee and slippage. At the reserved loss boundary, it records a forced close at the theoretical boundary price, frees the reserve, and updates the ledger/account atomically. This simulates a risk rule; it is not exchange liquidation behavior.
+
+Order events are idempotent by execution and node. Account version checks guard concurrent account changes. Portfolio reset archives the ending cycle, records a reset ledger event, and creates a fresh cycle. The UI includes recent ledger events and archived cycle summaries.
+
+## Operational controls and limits
+
+Live execution is blocked at API and executor startup and dispatch. Credentials and workflow sharing are disabled in this release. Signups require the local invitation code printed at startup. Quote freshness is bounded by `PRICE_FEED_MAX_AGE_MS`; stale data blocks order submission and crossings are reseeded after a data gap. The runner's backup uses Mongo shell Extended JSON; restore requires an explicit confirmation flag and replaces the local `trading` database.
+
+This code is not an approval for commercial or public use. Before any outside-user pilot, stop and obtain appropriate securities/commodities, broker, privacy, consumer, tax, and entity advice. Add counsel-approved geography and eligibility checks, age and state attestation, terms/risk disclosures, privacy and retention policies, account deletion, abuse controls, production secrets, monitoring, recovery testing, and a security review. The current signup path and app are intentionally restricted to local testing.

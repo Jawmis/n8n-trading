@@ -40,7 +40,7 @@ export function stableClientOrderIndex(executionId: string, nodeId: string) {
   return Math.max(1, digest.readUIntBE(0, 6));
 }
 
-export async function executeRecursive(workflow: WorkflowLike, currentNodeId: string, _visited = new Set<string>(), beforeAction: () => Promise<void> = async () => {}, results: ActionResult[] = [], recordResult: (results: ActionResult[]) => Promise<void> = async () => {}, executionId?: string): Promise<ActionResult[]> {
+export async function executeRecursive(workflow: WorkflowLike, currentNodeId: string, _visited = new Set<string>(), beforeAction: () => Promise<void> = async () => {}, results: ActionResult[] = [], recordResult: (results: ActionResult[]) => Promise<void> = async () => {}, executionId?: string, executionAttempt?: number): Promise<ActionResult[]> {
   const nodes = new Map(workflow.nodes.map((node) => [node.id, node]));
   const pending = new Map(workflow.nodes.map((node) => [node.id, 0]));
   const outgoing = new Map<string, string[]>();
@@ -58,7 +58,8 @@ export async function executeRecursive(workflow: WorkflowLike, currentNodeId: st
     try {
       await beforeAction();
       if (isAction(node)) {
-        const live = process.env.TRADING_MODE === "live";
+        if (process.env.TRADING_MODE === "live") throw new Error("Live trading is disabled in this local paper release");
+        const live = false;
         const clientOrderIndex = live && executionId ? stableClientOrderIndex(executionId, node.id) : undefined;
         const intent: ActionResult = { nodeId: node.id, ...(clientOrderIndex === undefined ? {} : { clientOrderIndex }), status: "pending" };
         results.push(intent);
@@ -89,14 +90,27 @@ export async function executeRecursive(workflow: WorkflowLike, currentNodeId: st
           : null;
         if (live && !credential) throw new Error(`Credential not found for action node ${node.id}`);
         try {
-          const result = await dispatchAction(
+          const dispatched = await dispatchAction(
             { ...node, clientOrderIndex, credentials: credential ? decryptCredential(credential.toObject()) : undefined },
             async () => {
               await beforeAction();
               await persistActionState(live ? "submitting" : "simulating");
             },
+            {
+              executionId: executionId ?? undefined,
+              executionAttempt,
+              workflowId: String(workflow._id),
+              userId: workflow.userId ? String(workflow.userId) : undefined,
+              results,
+            },
           );
-          await persistActionState("success", result);
+          if (dispatched && typeof dispatched === "object" && (dispatched as { __paperTransactionCommitted?: boolean }).__paperTransactionCommitted) {
+            const committed = dispatched as { result: unknown; results?: Array<Record<string, unknown>> };
+            if (committed.results) results.splice(0, results.length, ...committed.results as ActionResult[]);
+            else await persistActionState("success", committed.result);
+          } else {
+            await persistActionState("success", dispatched);
+          }
         } catch (error) {
           const index = results.findIndex((entry) => entry.nodeId === node.id);
           const wasSubmitting = index >= 0 && results[index]?.status === "submitting";
@@ -136,6 +150,7 @@ export async function executeRecursive(workflow: WorkflowLike, currentNodeId: st
 }
 
 export async function executeWorkflow(workflow: WorkflowLike, executionId?: unknown) {
+  if (process.env.TRADING_MODE === "live") throw new Error("Live trading is disabled in this local paper release");
   const execution = executionId
     ? await ExecutionModel.findById(executionId)
     : await ExecutionModel.create({ workflowId: workflow._id, kind: "manual", status: "running", startTime: new Date() });
@@ -189,7 +204,7 @@ export async function executeWorkflow(workflow: WorkflowLike, executionId?: unkn
     await executeRecursive(workflow, trigger.id, new Set(), beforeAction, results, async (current) => {
       const update = await ExecutionModel.updateOne({ _id: execution._id, status: "running", attempt: execution.attempt }, { $set: { results: [...current] } });
       if (update.matchedCount === 0) throw new Error("Execution is no longer active");
-    }, execution._id.toString());
+    }, execution._id.toString(), execution.attempt);
     const completed = await ExecutionModel.updateOne({ _id: execution._id, status: "running" }, { $set: { status: status.success, endTime: new Date(), leaseUntil: null, results }, $unset: { queueKey: 1, activeKey: 1 } });
     if (completed.modifiedCount === 0) throw new Error("Execution timed out");
     return execution._id;

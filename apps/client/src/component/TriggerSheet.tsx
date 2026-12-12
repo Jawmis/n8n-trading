@@ -57,7 +57,7 @@ export const TriggerSheet = ({
             <SheetHeader>
                 <SheetTitle className="text-xl font-semibold">Select Trigger</SheetTitle>
                 <SheetDescription className="text-sm text-muted-foreground">
-                    Configure the timer in seconds. Price triggers are unavailable until a production market-data feed is configured.
+                    Timer and price triggers use the local simulator. Price thresholds compare against Kraken's last traded spot price.
                 </SheetDescription>
             </SheetHeader>
             <div className="mt-6 space-y-4">

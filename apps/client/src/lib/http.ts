@@ -192,10 +192,49 @@ export async function apiListNodes(): Promise<unknown[]> {
   const res = await api.get<unknown[]>("/nodes");
   return res.data;
 }
-export type TradingStatus = { mode: 'paper' | 'live'; priceSource: 'fixed-demo-reference' | 'broker'; killSwitch: boolean; ready: boolean };
+export type TradingStatus = { mode: 'paper'; priceSource: 'kraken-spot'; killSwitch: boolean; ready: boolean; marketData?: { status: string; capturedAt: string | null } };
 export async function apiTradingStatus(): Promise<TradingStatus> {
   const res = await api.get<TradingStatus>('/trading/status');
   return res.data;
+}
+
+export type PaperPortfolio = {
+  account: {
+    cycleId: string;
+    seedBalance: string;
+    cash: string;
+    reservedBuyingPower: string;
+    availableBuyingPower: string;
+    totalEquity: string | null;
+    realizedPnl: string;
+    unrealizedPnl: string | null;
+    feesPaid: string;
+    marksFresh: boolean;
+  };
+  positions: Array<{
+    asset: string;
+    side: 'long' | 'short';
+    quantity: string;
+    averageEntryPrice: string;
+    markPrice: string | null;
+    estimatedClosePrice: string | null;
+    unrealizedPnl: string | null;
+    markCapturedAt: string | null;
+    markStatus: 'fresh' | 'stale';
+  }>;
+  ledger: Array<Record<string, unknown> & { _id: string; kind: 'fill' | 'forced-close' | 'reset'; createdAt: string; result?: Record<string, unknown> }>;
+  archivedCycles: Array<{ cycleId: string; archivedAt: string; seedBalance: string; endingCash: string; realizedPnl: string; feesPaid: string; openPositions: number }>;
+  assumptions: { source: string; feeBps: number; extraSlippageBps: number; maxQuoteAgeMs: number };
+  marketData: { source: string; status: string; capturedAt: string | null; lastError: string | null; quoteCount: number; maxQuoteAgeMs: number };
+};
+
+export async function apiGetPaperPortfolio(): Promise<PaperPortfolio> {
+  const res = await api.get<PaperPortfolio>('/paper/portfolio');
+  return res.data;
+}
+
+export async function apiResetPaperPortfolio(): Promise<void> {
+  await api.post('/paper/portfolio/reset', { confirm: true });
 }
 
 export function apiError(error: unknown, fallback: string) {

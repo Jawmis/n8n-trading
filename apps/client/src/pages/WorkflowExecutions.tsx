@@ -45,7 +45,8 @@ export default function WorkflowExecutions() {
 
   function resultSummary(result: unknown) {
     if (!result || typeof result !== 'object') return String(result ?? '—');
-    const value = result as { orderId?: string; transactionHash?: string; response?: unknown };
+    const value = result as { orderId?: string; transactionHash?: string; response?: unknown; mode?: string; side?: string; quantity?: string; asset?: string; fillPrice?: string; feeEstimate?: string };
+    if (value.mode === 'paper') return `SIMULATED ${String(value.side ?? '').toUpperCase()} ${value.quantity ?? ''} ${value.asset ?? ''} at $${value.fillPrice ?? '—'} · estimated fee $${value.feeEstimate ?? '0'}`;
     return [value.orderId && `order ${value.orderId}`, value.transactionHash && `tx ${value.transactionHash}`, value.response && `response ${JSON.stringify(value.response)}`].filter(Boolean).join(' · ') || JSON.stringify(result);
   }
 

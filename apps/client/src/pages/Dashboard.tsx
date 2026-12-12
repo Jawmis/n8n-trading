@@ -1,12 +1,20 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { apiListWorkflows, apiSignout, apiTradingStatus, type TradingStatus, type Workflow } from '@/lib/http';
+import { apiGetPaperPortfolio, apiListWorkflows, apiSignout, apiTradingStatus, type PaperPortfolio, type TradingStatus, type Workflow } from '@/lib/http';
+
+function dollars(value: string | null | undefined) {
+  if (value === null || value === undefined) return 'Unavailable';
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }) : 'Unavailable';
+}
 
 export default function Dashboard() {
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tradingStatus, setTradingStatus] = useState<TradingStatus | null>(null);
+  const [portfolio, setPortfolio] = useState<PaperPortfolio | null>(null);
+  const [portfolioError, setPortfolioError] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -15,6 +23,7 @@ export default function Dashboard() {
       .catch(() => setError('Could not load workflows. Please try again.'))
       .finally(() => setLoading(false));
     apiTradingStatus().then(setTradingStatus).catch(() => setError('Could not load trading status. Please try again.'));
+    apiGetPaperPortfolio().then(setPortfolio).catch(() => setPortfolioError(true));
   }, []);
 
   return (
@@ -26,8 +35,8 @@ export default function Dashboard() {
         <Link to="/create-workflow" className="rounded-xl bg-slate-950 px-4 py-2.5 font-medium text-white transition hover:bg-slate-800">
           New Workflow
         </Link>
-        <Link to="/credentials" className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-medium transition hover:bg-slate-100">
-          Credentials
+        <Link to="/paper-portfolio" className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-medium transition hover:bg-slate-100">
+          Paper portfolio
         </Link>
         <button onClick={() => { void apiSignout().catch(() => undefined).finally(() => navigate('/auth')); }} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-medium transition hover:bg-slate-100">
           Sign out
@@ -35,7 +44,13 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="mb-8 grid gap-4 sm:grid-cols-3"><div className="rounded-2xl border border-slate-200 bg-white p-5"><p className="text-sm text-slate-500">Workflows</p><p className="mt-2 text-3xl font-semibold">{workflows.length}</p></div><div className="rounded-2xl border border-slate-200 bg-white p-5"><p className="text-sm text-slate-500">Active automations</p><p className="mt-2 text-3xl font-semibold">{workflows.filter((workflow) => workflow.enabled).length}</p></div><div className="rounded-2xl border border-teal-100 bg-teal-50 p-5"><p className="text-sm text-teal-700">Trading mode</p><p className="mt-2 text-xl font-semibold text-teal-950">{tradingStatus ? `${tradingStatus.mode === 'paper' ? 'Paper demo' : 'Live'} · ${tradingStatus.ready ? 'Ready' : 'Stopped'}` : 'Loading status...'}</p>{tradingStatus?.killSwitch && <p role="status" className="mt-1 text-xs font-semibold text-red-700">Emergency stop is active.</p>}{tradingStatus?.mode === 'paper' && <p className="mt-1 text-xs text-teal-800">Uses fixed example prices; no broker orders.</p>}</div></div>
+      <div className="mb-8 grid gap-4 sm:grid-cols-3"><div className="rounded-2xl border border-slate-200 bg-white p-5"><p className="text-sm text-slate-500">Workflows</p><p className="mt-2 text-3xl font-semibold">{workflows.length}</p></div><div className="rounded-2xl border border-slate-200 bg-white p-5"><p className="text-sm text-slate-500">Active automations</p><p className="mt-2 text-3xl font-semibold">{workflows.filter((workflow) => workflow.enabled).length}</p></div><div className="rounded-2xl border border-teal-100 bg-teal-50 p-5"><p className="text-sm text-teal-700">Trading mode</p><p className="mt-2 text-xl font-semibold text-teal-950">Paper simulator · {tradingStatus?.ready ? 'Market data ready' : tradingStatus ? 'Waiting for fresh quotes' : 'Loading status...'}</p>{tradingStatus?.killSwitch && <p role="status" className="mt-1 text-xs font-semibold text-red-700">Emergency stop is active.</p>}<p className="mt-1 text-xs text-teal-800">Kraken spot reference prices; all orders and results are simulated.</p></div></div>
+
+      <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-5">
+        <div className="mb-4 flex items-center justify-between gap-3"><h2 className="text-lg font-semibold">Paper account</h2><Link to="/paper-portfolio" className="text-sm underline">View portfolio</Link></div>
+        {portfolioError ? <p className="text-sm text-amber-700">Portfolio summary unavailable. Open the portfolio page to retry.</p> : <div className="grid gap-4 sm:grid-cols-3"><div><p className="text-sm text-slate-500">Total equity</p><p className="mt-1 text-xl font-semibold">{portfolio ? dollars(portfolio.account.totalEquity) : 'Loading…'}</p></div><div><p className="text-sm text-slate-500">Buying power</p><p className="mt-1 text-xl font-semibold">{portfolio ? dollars(portfolio.account.availableBuyingPower) : 'Loading…'}</p></div><div><p className="text-sm text-slate-500">Unrealized P/L</p><p className="mt-1 text-xl font-semibold">{portfolio ? dollars(portfolio.account.unrealizedPnl) : 'Loading…'}</p></div></div>}
+        {portfolio && !portfolio.account.marksFresh && <p className="mt-3 text-xs text-amber-800">Current P/L is unavailable until all held assets have fresh quotes.</p>}
+      </section>
 
       {error ? (
         <div className="flex items-center gap-3 text-sm text-red-600">

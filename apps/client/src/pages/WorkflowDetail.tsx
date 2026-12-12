@@ -11,7 +11,7 @@ import {
   type NodeChange,
   type EdgeChange,
 } from '@xyflow/react';
-import { apiDeleteWorkflow, apiDuplicateWorkflow, apiExecuteWorkflow, apiGetWorkflow, apiUpdateWorkflow, apiPublishWorkflow, apiShareWorkflow, apiSetWorkflowEnabled, apiError, type Workflow } from '@/lib/http';
+import { apiDeleteWorkflow, apiDuplicateWorkflow, apiExecuteWorkflow, apiGetWorkflow, apiUpdateWorkflow, apiPublishWorkflow, apiSetWorkflowEnabled, apiError, type Workflow } from '@/lib/http';
 import { TriggerSheet } from '@/component/TriggerSheet';
 import { ActionSheet } from '@/component/ActionSheet';
 import { Timer } from '@/nodes/triggers/Timer';
@@ -44,8 +44,6 @@ export default function WorkflowDetail() {
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [connectionSource, setConnectionSource] = useState<string | null>(null);
   const [actionPosition, setActionPosition] = useState<{ x: number; y: number } | null>(null);
-  const [memberName, setMemberName] = useState('');
-  const [memberRole, setMemberRole] = useState<'viewer' | 'editor' | 'remove'>('viewer');
   const [savedName, setSavedName] = useState('');
   const [savedGraph, setSavedGraph] = useState('');
   const canEdit = workflow?.role !== 'viewer';
@@ -211,7 +209,7 @@ export default function WorkflowDetail() {
   return (
     <div className="h-screen flex flex-col">
       {showTriggerSheet && <TriggerSheet onClose={() => { setShowTriggerSheet(false); setEditingNodeId(null); }} initialKind={nodes.find((node) => node.id === editingNodeId)?.type as NodeKind | undefined} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} onSelect={addTrigger} />}
-      {showActionSheet && <ActionSheet onClose={() => { setShowActionSheet(false); setEditingNodeId(null); }} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').TradingMetadata & import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} initialCredentialId={nodes.find((node) => node.id === editingNodeId)?.credentialId} onSelect={addAction} />}
+      {showActionSheet && <ActionSheet onClose={() => { setShowActionSheet(false); setEditingNodeId(null); }} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').TradingMetadata & import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} onSelect={addAction} />}
       <div className="flex items-center justify-between p-4 border-b">
         <input
           aria-label="Workflow name"
@@ -278,10 +276,6 @@ export default function WorkflowDetail() {
         <span>{workflow.role} · {workflow.state} · revision {workflow.revision}{workflow.published ? ` · published version ${workflow.published.revision}` : ' · never published'}{dirty ? ' · unsaved changes' : ''}</span>
         {isOwner && <>
           <button className="rounded border px-3 py-1" disabled={dirty || saving || workflow.state === 'published'} onClick={async () => { if (!workflowId) return; setSaving(true); try { const result = await apiPublishWorkflow(workflowId, workflow.revision); setWorkflow({ ...workflow, ...result }); setSaveError(null); } catch (error) { setSaveError(apiError(error, 'Could not publish workflow.')); } finally { setSaving(false); } }}>Publish saved draft</button>
-          <input aria-label="Collaborator username" placeholder="Existing username" className="rounded border px-2 py-1" value={memberName} onChange={(event) => setMemberName(event.target.value)} />
-          <select aria-label="Collaborator role" value={memberRole} onChange={(event) => setMemberRole(event.target.value as typeof memberRole)}><option value="viewer">Viewer</option><option value="editor">Editor</option><option value="remove">Remove access</option></select>
-          <button disabled={!memberName || saving} onClick={async () => { if (!workflowId || !window.confirm(`Change access for ${memberName} to ${memberRole}?`)) return; try { const result = await apiShareWorkflow(workflowId, memberName, memberRole); setWorkflow({ ...workflow, ...result }); setRunMessage('Sharing updated.'); } catch (error) { setSaveError(apiError(error, 'Could not update sharing.')); } }}>Update access</button>
-          <span>{workflow.members.length} collaborator(s)</span>
         </>}
       </div>
       {runMessage && <p className="px-4 py-2 text-sm text-muted-foreground">{runMessage}</p>}
