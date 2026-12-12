@@ -182,6 +182,25 @@ export async function apiListWorkflowPaperFills(workflowId: string, asset: strin
   return res.data;
 }
 
+export type PaperLimitOrder = {
+  id: string; workflowId: string; asset: string; side: 'long' | 'short'; quantity: string;
+  limitPrice: string; reduceOnly: boolean; status: 'open' | 'filling' | 'filled' | 'cancelled' | 'rejected';
+  createdAt: string; completedAt: string | null; rejectReason: string | null;
+  result: Record<string, unknown> | null;
+};
+export async function apiListPaperLimitOrders(workflowId: string): Promise<PaperLimitOrder[]> {
+  const res = await api.get<PaperLimitOrder[]>(`/workflow/${workflowId}/paper-limit-orders`);
+  return res.data;
+}
+export async function apiPlacePaperLimitOrder(workflowId: string, order: { asset: string; side: 'long' | 'short'; quantity: string; limitPrice: string; reduceOnly: boolean }): Promise<PaperLimitOrder> {
+  const res = await api.post<PaperLimitOrder>(`/workflow/${workflowId}/paper-limit-orders`, order);
+  return res.data;
+}
+export async function apiCancelPaperLimitOrder(workflowId: string, orderId: string): Promise<PaperLimitOrder> {
+  const res = await api.post<PaperLimitOrder>(`/workflow/${workflowId}/paper-limit-orders/${orderId}/cancel`);
+  return res.data;
+}
+
 export async function apiListWorkflows(): Promise<Workflow[]> {
   return fetchAllPages<Workflow>("/workflows");
 }

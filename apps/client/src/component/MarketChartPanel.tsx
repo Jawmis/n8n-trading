@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SUPPORTED_ASSETS } from 'common/types';
-import { apiGetMarketCandles, apiGetPaperPortfolio, apiListWorkflowPaperFills, type MarketCandles, type MarketInterval, type PaperPortfolio, type WorkflowPaperFill } from '@/lib/http';
+import { apiCancelPaperLimitOrder, apiError, apiGetMarketCandles, apiGetPaperPortfolio, apiListPaperLimitOrders, apiListWorkflowPaperFills, apiPlacePaperLimitOrder, type MarketCandles, type MarketInterval, type PaperLimitOrder, type PaperPortfolio, type WorkflowPaperFill } from '@/lib/http';
 import { CandleChart, type ChartPriceLine } from '@/component/CandleChart';
 
 const intervals: Array<{ value: MarketInterval; label: string }> = [
@@ -9,14 +9,21 @@ const intervals: Array<{ value: MarketInterval; label: string }> = [
   { value: 1440, label: '1d' }, { value: 10080, label: '1w' },
 ];
 
-export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canEdit, onPlaceTrigger }: {
+export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canEdit, canTrade, onPlaceTrigger }: {
   workflowId: string; asset: string; onAssetChange: (asset: string) => void;
-  lines: ChartPriceLine[]; canEdit: boolean; onPlaceTrigger: (price: number, currentPrice: number) => void;
+  lines: ChartPriceLine[]; canEdit: boolean; canTrade: boolean; onPlaceTrigger: (price: number, currentPrice: number) => void;
 }) {
   const [interval, setInterval] = useState<MarketInterval>(15);
   const [data, setData] = useState<MarketCandles | null>(null);
   const [fills, setFills] = useState<WorkflowPaperFill[]>([]);
   const [portfolio, setPortfolio] = useState<PaperPortfolio | null>(null);
+  const [orders, setOrders] = useState<PaperLimitOrder[]>([]);
+  const [orderSide, setOrderSide] = useState<'long' | 'short'>('long');
+  const [orderQuantity, setOrderQuantity] = useState('');
+  const [limitPrice, setLimitPrice] = useState('');
+  const [reduceOnly, setReduceOnly] = useState(false);
+  const [orderPending, setOrderPending] = useState(false);
+  const [orderMessage, setOrderMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
 
@@ -25,12 +32,14 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       apiGetMarketCandles(asset, interval),
       apiListWorkflowPaperFills(workflowId, asset),
       apiGetPaperPortfolio(),
+      apiListPaperLimitOrders(workflowId),
     ]);
     const candleResult = results[0];
     if (candleResult.status === 'fulfilled') { setData(candleResult.value); setError(candleResult.value.lastError); }
     else setError('Market data could not be refreshed. Showing the last candles received.');
     if (results[1].status === 'fulfilled') setFills(results[1].value);
     if (results[2].status === 'fulfilled') setPortfolio(results[2].value);
+    if (results[3].status === 'fulfilled') setOrders(results[3].value);
   }, [asset, interval, workflowId]);
 
   useEffect(() => {
@@ -42,15 +51,43 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
   }, [refresh]);
 
   useEffect(() => { if (!data?.quoteFresh) setPlacing(false); }, [data?.quoteFresh]);
+  useEffect(() => { setOrderQuantity(''); setLimitPrice(''); setReduceOnly(false); setOrderMessage(null); }, [asset]);
 
   const positionLines: ChartPriceLine[] = useMemo(() => (portfolio?.positions ?? [])
     .filter((position) => position.asset === asset)
     .map((position) => ({ id: `position-${position.side}`, price: Number(position.averageEntryPrice), color: position.side === 'long' ? '#0f9f83' : '#e45c69', title: `Account ${position.side.toUpperCase()} entry` })), [portfolio?.positions, asset]);
-  const chartLines = useMemo(() => [...lines, ...positionLines], [lines, positionLines]);
+  const orderLines: ChartPriceLine[] = useMemo(() => orders.filter((order) => order.asset === asset && (order.status === 'open' || order.status === 'filling'))
+    .map((order) => ({ id: `order-${order.id}`, price: Number(order.limitPrice), color: order.side === 'long' ? '#2563eb' : '#ea580c', title: `${order.status === 'filling' ? 'Filling' : 'Open'} ${order.side.toUpperCase()} limit`, dashed: order.status === 'open' })), [orders, asset]);
+  const chartLines = useMemo(() => [...lines, ...positionLines, ...orderLines], [lines, positionLines, orderLines]);
   const latest = data?.candles?.at(-1);
   const canPlace = canEdit && !!data?.quoteFresh && data.currentPrice !== null && data.candles.length > 0;
 
-  return <section className="flex h-full min-h-[420px] flex-col border-r bg-background" aria-label="Market chart workspace">
+  async function submitLimitOrder(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canTrade || !canPlace) return;
+    setOrderPending(true);
+    setOrderMessage(null);
+    try {
+      const order = await apiPlacePaperLimitOrder(workflowId, { asset, side: orderSide, quantity: orderQuantity, limitPrice, reduceOnly });
+      setOrderMessage(`Paper limit order ${order.id} is open. It will fill only at a qualifying simulated price.`);
+      setOrderQuantity('');
+      await refresh();
+    } catch (error) { setOrderMessage(apiError(error, 'Could not place paper limit order.')); }
+    finally { setOrderPending(false); }
+  }
+
+  async function cancelLimitOrder(orderId: string) {
+    setOrderPending(true);
+    setOrderMessage(null);
+    try {
+      await apiCancelPaperLimitOrder(workflowId, orderId);
+      setOrderMessage('Paper limit order cancelled; reserved buying power released.');
+      await refresh();
+    } catch (error) { setOrderMessage(apiError(error, 'Could not cancel paper limit order. It may already be filling.')); }
+    finally { setOrderPending(false); }
+  }
+
+  return <section className="flex h-full min-h-[620px] flex-col overflow-y-auto border-r bg-background" aria-label="Market chart workspace">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
       <div className="flex items-center gap-3">
         <label className="text-sm font-medium">Market
@@ -81,12 +118,34 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
         <span aria-hidden="true" className="h-0.5 w-4" style={{ backgroundColor: line.color }} />{line.title}: ${line.price.toLocaleString(undefined, { maximumFractionDigits: 6 })}
       </span>)}
     </div>}
-    <div className="relative min-h-0 flex-1 p-2">
+    <div className="relative min-h-[320px] flex-1 p-2">
       {data?.candles.length ? <CandleChart candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onPlaceTrigger={(price) => {
         if (data.currentPrice === null) return;
         onPlaceTrigger(price, data.currentPrice);
         setPlacing(false);
       }} /> : <div className="flex h-full min-h-[300px] items-center justify-center text-sm text-muted-foreground">Loading public Kraken candles…</div>}
+    </div>
+    <details className="border-t px-4 py-3 text-sm">
+      <summary className="cursor-pointer font-semibold">Place a resting paper limit order</summary>
+      <form onSubmit={(event) => void submitLimitOrder(event)} className="mt-3 flex flex-wrap items-end gap-2">
+        <label>Side<select aria-label="Limit order side" className="ml-2 rounded border px-2 py-1" value={orderSide} onChange={(event) => setOrderSide(event.target.value as 'long' | 'short')}><option value="long">LONG / buy</option><option value="short">SHORT / sell</option></select></label>
+        <label>Quantity<input aria-label="Limit order quantity" className="ml-2 w-28 rounded border px-2 py-1" type="text" inputMode="decimal" value={orderQuantity} onChange={(event) => setOrderQuantity(event.target.value)} required /></label>
+        <label>Limit USD<input aria-label="Limit order price" className="ml-2 w-32 rounded border px-2 py-1" type="text" inputMode="decimal" value={limitPrice} onChange={(event) => setLimitPrice(event.target.value)} required /></label>
+        <label className="flex items-center gap-1"><input type="checkbox" checked={reduceOnly} onChange={(event) => setReduceOnly(event.target.checked)} />Reduce only</label>
+        <button type="submit" className="rounded bg-primary px-3 py-1 text-primary-foreground disabled:opacity-50" disabled={!canTrade || !canPlace || orderPending}>{orderPending ? 'Working…' : 'Place limit'}</button>
+      </form>
+      <p className="mt-2 text-xs text-muted-foreground">Unleveraged paper order. Open orders reserve buying power; fills use fresh Kraken quotes plus simulated fees and slippage.</p>
+      <p className="mt-1 text-xs text-muted-foreground">Available buying power: ${portfolio?.account.availableBuyingPower ?? '—'}. A fill can be rejected if the account or position changes while the order is open.</p>
+    </details>
+    <div className="border-t px-4 py-2 text-xs">
+      <strong>Limit orders</strong>
+      {orders.length === 0 && <span className="ml-2 text-muted-foreground">No orders yet</span>}
+      <div className="mt-1 flex max-h-32 flex-wrap gap-2 overflow-y-auto">{[...orders.filter((order) => order.status === 'open' || order.status === 'filling'), ...orders.filter((order) => order.status !== 'open' && order.status !== 'filling').slice(0, 5)].map((order) => <span key={order.id} className="inline-flex items-center gap-2 rounded border px-2 py-1">
+        {order.status.toUpperCase()} {order.side.toUpperCase()} {order.quantity} {order.asset}/USD @ ${order.limitPrice}
+        {order.rejectReason && <span className="text-red-600">{order.rejectReason}</span>}
+        {canTrade && order.status === 'open' && <button type="button" className="underline disabled:opacity-50" disabled={orderPending} onClick={() => void cancelLimitOrder(order.id)}>Cancel</button>}
+      </span>)}</div>
+      {orderMessage && <p role="status" className="mt-2">{orderMessage}</p>}
     </div>
     <div className="flex justify-end border-t px-3 py-1 text-[10px] text-muted-foreground"><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charting by TradingView</a></div>
   </section>;

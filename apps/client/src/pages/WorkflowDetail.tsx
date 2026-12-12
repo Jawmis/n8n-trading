@@ -382,7 +382,7 @@ export default function WorkflowDetail() {
       </section>
       {workflow.published?.nodes?.some((node) => node.type === 'price-trigger' && (node.data.metadata as { asset?: string }).asset !== selectedAsset) && workflow.enabled && <p className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-900">The published workflow still monitors {(workflow.published.nodes.find((node) => node.type === 'price-trigger')?.data.metadata as { asset?: string }).asset}; chart edits take effect after saving and publishing.</p>}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(380px,1fr)]">
-        <MarketChartPanel workflowId={workflowId ?? ''} asset={selectedAsset} onAssetChange={changeChartAsset} lines={chartLines} canEdit={canEdit} onPlaceTrigger={placeChartTrigger} />
+        <MarketChartPanel workflowId={workflowId ?? ''} asset={selectedAsset} onAssetChange={changeChartAsset} lines={chartLines} canEdit={canEdit} canTrade={isOwner} onPlaceTrigger={placeChartTrigger} />
         <div className="relative min-h-[460px]">
         <div className="absolute left-4 top-4 z-10 rounded-md border bg-background px-3 py-2 text-xs text-muted-foreground shadow-sm">Workflow graph · drag a node handle to connect tasks</div>
         <ReactFlow

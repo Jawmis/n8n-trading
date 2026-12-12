@@ -37,6 +37,7 @@ const PaperAccountSchema = new Schema({
   cashMicros: { type: String, required: true },
   realizedPnlMicros: { type: String, required: true },
   feesPaidMicros: { type: String, required: true },
+  pendingOrderReservedMicros: { type: String, required: true, default: "0" },
   positions: { type: [PositionSchema], default: [] },
   version: { type: Number, required: true, default: 0 },
 }, { timestamps: true });
@@ -67,6 +68,25 @@ const PaperLedgerSchema = new Schema({
 }, { timestamps: true });
 PaperLedgerSchema.index({ userId: 1, createdAt: -1 });
 PaperLedgerSchema.index({ executionId: 1, nodeId: 1 }, { unique: true, partialFilterExpression: { executionId: { $type: "string" }, nodeId: { $type: "string" } } });
+
+const PaperLimitOrderSchema = new Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: "Users" },
+  workflowId: { type: String, required: true },
+  cycleId: { type: String, required: true },
+  asset: { type: String, required: true, enum: PAPER_ASSETS },
+  side: { type: String, required: true, enum: ["long", "short"] },
+  quantityAtoms: { type: String, required: true },
+  limitPriceMicros: { type: String, required: true },
+  reduceOnly: { type: Boolean, required: true, default: false },
+  reservedMicros: { type: String, required: true, default: "0" },
+  status: { type: String, required: true, enum: ["open", "filling", "filled", "cancelled", "rejected"] },
+  claimedAt: { type: Date },
+  completedAt: { type: Date },
+  rejectReason: { type: String },
+  result: { type: Schema.Types.Mixed },
+}, { timestamps: true });
+PaperLimitOrderSchema.index({ status: 1, createdAt: 1 });
+PaperLimitOrderSchema.index({ userId: 1, workflowId: 1, createdAt: -1 });
 
 const PaperCycleArchiveSchema = new Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: "Users" },
@@ -103,6 +123,7 @@ function model(name: string, schema: Schema) {
 }
 export const PaperAccountModel = model("PaperAccounts", PaperAccountSchema);
 export const PaperLedgerModel = model("PaperLedger", PaperLedgerSchema);
+export const PaperLimitOrderModel = model("PaperLimitOrders", PaperLimitOrderSchema);
 export const PaperCycleArchiveModel = model("PaperCycleArchives", PaperCycleArchiveSchema);
 export const MarketQuoteModel = model("MarketQuotes", MarketQuoteSchema);
 export const MarketFeedStatusModel = model("MarketFeedStatus", MarketFeedStatusSchema);
@@ -178,7 +199,7 @@ export async function ensurePaperAccount(userId: string) {
   try {
     const account = await PaperAccountModel.findOneAndUpdate(
       { userId: objectId },
-      { $setOnInsert: { userId: objectId, cycleId: crypto.randomUUID(), seedMicros, cashMicros: seedMicros, realizedPnlMicros: "0", feesPaidMicros: "0", positions: [], version: 0 } },
+      { $setOnInsert: { userId: objectId, cycleId: crypto.randomUUID(), seedMicros, cashMicros: seedMicros, realizedPnlMicros: "0", feesPaidMicros: "0", pendingOrderReservedMicros: "0", positions: [], version: 0 } },
       { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
     if (!account) throw new Error("Could not initialize paper account");
@@ -192,7 +213,7 @@ export async function ensurePaperAccount(userId: string) {
 }
 
 export type PositionRecord = { asset: PaperAsset; side: PositionSide; quantityAtoms: string; entryNotionalMicros: string; reservedMicros: string };
-export type PaperAccountRecord = { _id: mongoose.Types.ObjectId; userId: mongoose.Types.ObjectId; cycleId: string; seedMicros: string; cashMicros: string; realizedPnlMicros: string; feesPaidMicros: string; positions: PositionRecord[]; version: number };
+export type PaperAccountRecord = { _id: mongoose.Types.ObjectId; userId: mongoose.Types.ObjectId; cycleId: string; seedMicros: string; cashMicros: string; realizedPnlMicros: string; feesPaidMicros: string; pendingOrderReservedMicros?: string; positions: PositionRecord[]; version: number };
 
 export async function getLatestQuotes() {
   return await MarketQuoteModel.find({ asset: { $in: PAPER_ASSETS } }).lean() as unknown as KrakenQuote[];
@@ -236,7 +257,7 @@ export async function getPaperPortfolio(userId: string) {
     return { ...position, quantity: scaledToDecimal(quantity, QUANTITY_DECIMALS), averageEntryPrice: scaledToDecimal(divideRounded(basis * QUANTITY_SCALE, quantity), USD_DECIMALS), markPrice: scaledToDecimal(exitReference, USD_DECIMALS), estimatedClosePrice: scaledToDecimal(exitFill, USD_DECIMALS), unrealizedPnl: scaledToDecimal(net, USD_DECIMALS), markCapturedAt: quote.capturedAt, markStatus: "fresh" as const };
   });
   const cash = BigInt(account.cashMicros);
-  const reserved = account.positions.reduce((sum, position) => sum + BigInt(position.reservedMicros), 0n);
+  const reserved = account.positions.reduce((sum, position) => sum + BigInt(position.reservedMicros), 0n) + BigInt(account.pendingOrderReservedMicros ?? "0");
   const equity = marksFresh ? cash + unrealized : null;
   const ledger = await PaperLedgerModel.find({ userId: account.userId }).sort({ createdAt: -1, _id: -1 }).limit(100).lean();
   const archivedCycles = await PaperCycleArchiveModel.find({ userId: account.userId }).sort({ archivedAt: -1 }).limit(20).lean();
@@ -299,9 +320,10 @@ export async function resetPaperPortfolio(userId: string) {
         realizedPnlMicros: "0", reserveDeltaMicros: "0", balanceAfterMicros: seed.toString(), reason: "User reset paper portfolio",
       }], { session });
       await PaperAccountModel.updateOne({ _id: current._id }, {
-        $set: { cycleId: nextCycleId, seedMicros: seed.toString(), cashMicros: seed.toString(), realizedPnlMicros: "0", feesPaidMicros: "0", positions: [] },
+        $set: { cycleId: nextCycleId, seedMicros: seed.toString(), cashMicros: seed.toString(), realizedPnlMicros: "0", feesPaidMicros: "0", pendingOrderReservedMicros: "0", positions: [] },
         $inc: { version: 1 },
       }, { session });
+      await PaperLimitOrderModel.updateMany({ userId: userObjectId, cycleId: current.cycleId, status: { $in: ["open", "filling"] } }, { $set: { status: "cancelled", completedAt: new Date(), rejectReason: "Paper portfolio reset" } }, { session });
       response = { cycleId: nextCycleId, balance: scaledToDecimal(seed, USD_DECIMALS) };
     });
   } finally {
@@ -323,8 +345,10 @@ export async function submitPaperFill(input: {
   quantity: string | number;
   reduceOnly: boolean;
   guardPrice?: string | number;
+  limitOrderId?: string;
   quote: KrakenQuote;
 }) {
+  if (!quoteIsFresh(input.quote)) throw new Error("Kraken quote is stale; no paper fill was recorded");
   const account = await ensurePaperAccount(input.userId);
   const userObjectId = new mongoose.Types.ObjectId(input.userId);
   const quantityAtoms = decimalToScaled(input.quantity, QUANTITY_DECIMALS, "nearest");
@@ -348,12 +372,13 @@ export async function submitPaperFill(input: {
   const maxNotional = decimalToScaled(process.env.MAX_ORDER_NOTIONAL ?? "1000000", USD_DECIMALS, "down");
   if (quantityAtoms > maxQuantity) throw new Error("Order quantity exceeds MAX_ORDER_QUANTITY");
   if (orderNotional > maxNotional) throw new Error("Order notional exceeds MAX_ORDER_NOTIONAL");
-  const eventId = input.executionId ? `${input.executionId}:${input.nodeId}` : crypto.randomUUID();
+  const eventId = input.limitOrderId ? `limit:${input.limitOrderId}` : input.executionId ? `${input.executionId}:${input.nodeId}` : crypto.randomUUID();
   const session = await mongoose.startSession();
   let committedResult: Record<string, unknown> | undefined;
   let updatedResults: Array<Record<string, unknown>> | undefined;
   try {
     await session.withTransaction(async () => {
+      if (!quoteIsFresh(input.quote)) throw new Error("Kraken quote became stale before the paper fill");
       const duplicate = await PaperLedgerModel.findOne({ eventId }).session(session).lean();
       if (duplicate) {
         committedResult = duplicate.result as Record<string, unknown>;
@@ -361,9 +386,14 @@ export async function submitPaperFill(input: {
       }
       const current = await PaperAccountModel.findOne({ userId: userObjectId }).session(session).lean() as unknown as PaperAccountRecord | null;
       if (!current) throw new Error("Paper account not found");
+      const limitOrder = input.limitOrderId ? await PaperLimitOrderModel.findOne({ _id: input.limitOrderId, userId: userObjectId, cycleId: current.cycleId, status: "filling" }).session(session).lean() : null;
+      if (input.limitOrderId && !limitOrder) throw new Error("Limit order was cancelled or its account cycle changed");
+      const limitReservation = BigInt(limitOrder?.reservedMicros ?? "0");
+      const pendingReservation = BigInt(current.pendingOrderReservedMicros ?? "0");
+      if (pendingReservation < limitReservation) throw new Error("Pending order reservation is inconsistent");
       const positions = current.positions.map((position) => ({ ...position }));
       const cash = BigInt(current.cashMicros);
-      const reserveTotal = positions.reduce((sum, position) => sum + BigInt(position.reservedMicros), 0n);
+      const reserveTotal = positions.reduce((sum, position) => sum + BigInt(position.reservedMicros), 0n) + pendingReservation - limitReservation;
       let realizedPnl = 0n;
       let reserveDelta = 0n;
       let nextFee = feeMicros;
@@ -404,7 +434,7 @@ export async function submitPaperFill(input: {
       const cashAfter = cash + realizedPnl - nextFee;
       const feesAfter = BigInt(current.feesPaidMicros) + nextFee;
       const accountUpdate = await PaperAccountModel.updateOne({ _id: current._id, version: current.version }, {
-        $set: { cashMicros: cashAfter.toString(), realizedPnlMicros: (BigInt(current.realizedPnlMicros) + realizedPnl).toString(), feesPaidMicros: feesAfter.toString(), positions },
+        $set: { cashMicros: cashAfter.toString(), realizedPnlMicros: (BigInt(current.realizedPnlMicros) + realizedPnl).toString(), feesPaidMicros: feesAfter.toString(), pendingOrderReservedMicros: (pendingReservation - limitReservation).toString(), positions },
         $inc: { version: 1 },
       }, { session });
       if (accountUpdate.matchedCount !== 1) throw new Error("Paper account changed concurrently; retry the order");
@@ -436,6 +466,10 @@ export async function submitPaperFill(input: {
         feeMicros: nextFee.toString(), slippageBps, realizedPnlMicros: realizedPnl.toString(), reserveDeltaMicros: reserveDelta.toString(), balanceAfterMicros: cashAfter.toString(), result,
       }], { session });
       committedResult = result;
+      if (limitOrder) {
+        const orderUpdate = await PaperLimitOrderModel.updateOne({ _id: limitOrder._id, status: "filling" }, { $set: { status: "filled", completedAt: new Date(), result } }, { session });
+        if (orderUpdate.matchedCount !== 1) throw new Error("Limit order status changed during fill");
+      }
       if (input.executionId) {
         const execution = await ExecutionModel.findOne({ _id: input.executionId, status: "running", ...(input.executionAttempt === undefined ? {} : { attempt: input.executionAttempt }) }).session(session).lean();
         if (!execution) throw new Error("Execution is no longer active");

@@ -4,7 +4,8 @@ import { executeWorkflow, type WorkflowLike } from "./execute";
 import { crossedThreshold, freshPrice, type PriceDirection, type PriceQuote } from "./price";
 import { SUPPORTED_ASSETS } from "common/types";
 import { KrakenSpotFeed } from "../shared/kraken-feed";
-import { currentPriceMaxAgeMs } from "../shared/paper-portfolio";
+import { currentPriceMaxAgeMs, PaperLimitOrderModel } from "../shared/paper-portfolio";
+import { fillEligiblePaperLimitOrders } from "../shared/paper-limit-orders";
 
 export const POLL_INTERVAL_MS = 2_000;
 export const MAX_JOB_ATTEMPTS = 3;
@@ -169,6 +170,7 @@ async function claimAndStartJob(now: number): Promise<boolean> {
 export async function pollOnce(now = Date.now()): Promise<number> {
   pollCount += 1;
   await enqueueTimerJobs(now);
+  await fillEligiblePaperLimitOrders();
   let started = 0;
   while (!stopping && activeJobs.size < 10 && await claimAndStartJob(now)) started += 1;
   jobsStarted += started;
@@ -180,7 +182,7 @@ export async function startPolling() {
   if (!mongoUrl) throw new Error("MONGO_URL is required");
   if (process.env.TRADING_MODE === "live" || process.env.LIVE_TRADING_ENABLED === "true") throw new Error("Live trading is disabled in this local paper release");
   await mongoose.connect(mongoUrl);
-  await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init()]);
+  await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), PaperLimitOrderModel.init()]);
   const marketFeed = new KrakenSpotFeed();
   const globals = globalThis as typeof globalThis & { PRICE_FEED?: PriceFeed; PAPER_PRICE_FEED?: KrakenSpotFeed };
   globals.PRICE_FEED = marketFeed;

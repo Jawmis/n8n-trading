@@ -14,8 +14,9 @@ import { timingSafeEqual } from 'node:crypto';
 import { parsePagination } from './api-validation';
 import { workflowAccess, workflowRole, workflowSnapshot } from './workflow-access';
 import { createRateLimitMiddleware } from './rate-limit';
-import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, resetPaperPortfolio, currentPriceMaxAgeMs, PAPER_ASSETS, quoteIsFresh } from '../shared/paper-portfolio';
+import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, PaperLimitOrderModel, resetPaperPortfolio, currentPriceMaxAgeMs, PAPER_ASSETS, quoteIsFresh } from '../shared/paper-portfolio';
 import { getKrakenCandles, KRAKEN_OHLC_INTERVALS, type KrakenOhlcInterval } from '../shared/kraken-feed';
+import { cancelPaperLimitOrder, listPaperLimitOrders, placePaperLimitOrder } from '../shared/paper-limit-orders';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const MONGO_URL = process.env.MONGO_URL;
@@ -121,6 +122,35 @@ app.get("/paper/portfolio", authMiddleware, async (req, res) => {
     } catch {
         res.status(503).json({ message: "Paper portfolio is temporarily unavailable" });
     }
+});
+
+app.get("/workflow/:workflowId/paper-limit-orders", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, ...workflowAccess(req.userId) }).select("_id").lean();
+    if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+    res.json(await listPaperLimitOrders(String(req.userId), String(workflow._id)));
+});
+
+app.post("/workflow/:workflowId/paper-limit-orders", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const parsed = z.object({ asset: z.enum(PAPER_ASSETS), side: z.enum(["long", "short"]), quantity: z.string().min(1), limitPrice: z.string().min(1), reduceOnly: z.boolean().default(false) }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ message: "Enter a valid paper limit order" }); return; }
+    const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, userId: req.userId }).select("_id").lean();
+    if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+    try {
+        const order = await placePaperLimitOrder({ userId: String(req.userId), workflowId: String(workflow._id), ...parsed.data });
+        res.status(201).json(order);
+    } catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not place paper limit order" }); }
+});
+
+app.post("/workflow/:workflowId/paper-limit-orders/:orderId/cancel", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId) || !mongoose.isValidObjectId(req.params.orderId)) { res.status(404).json({ message: "Order not found" }); return; }
+    const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, userId: req.userId }).select("_id").lean();
+    if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const order = await PaperLimitOrderModel.findOne({ _id: req.params.orderId, workflowId: String(workflow._id), userId: req.userId }).select("_id").lean();
+    if (!order) { res.status(404).json({ message: "Order not found" }); return; }
+    try { res.json(await cancelPaperLimitOrder(String(req.userId), String(order._id))); }
+    catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not cancel paper limit order" }); }
 });
 
 app.get("/market/candles", authMiddleware, async (req, res) => {
@@ -836,7 +866,7 @@ export async function startServer() {
         throw new Error("MONGO_URL, JWT_SECRET, and CREDENTIAL_ENCRYPTION_KEY are required");
     }
     await mongoose.connect(MONGO_URL);
-    await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), RuntimeAuditModel.init(), PaperAccountModel.init(), PaperLedgerModel.init(), PaperCycleArchiveModel.init(), MarketQuoteModel.init(), MarketFeedStatusModel.init()]);
+    await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), RuntimeAuditModel.init(), PaperAccountModel.init(), PaperLedgerModel.init(), PaperLimitOrderModel.init(), PaperCycleArchiveModel.init(), MarketQuoteModel.init(), MarketFeedStatusModel.init()]);
     server = app.listen({ port: Number(process.env.PORT || 3000), ...(process.env.HOST ? { host: process.env.HOST } : {}) });
     return server;
 }
