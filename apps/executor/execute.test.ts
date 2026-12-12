@@ -20,7 +20,7 @@ test("derives one positive safe client order index for each execution action", (
   expect(stableClientOrderIndex("execution-1", "other-node")).not.toBe(first);
 });
 
-test("persists action intent and submission state before recording the result", async () => {
+test("records failure without a simulated fill when the paper account owner is missing", async () => {
   const priorMode = process.env.TRADING_MODE;
   const priorQuantity = process.env.MAX_ORDER_QUANTITY;
   const priorNotional = process.env.MAX_ORDER_NOTIONAL;
@@ -32,20 +32,20 @@ test("persists action intent and submission state before recording the result", 
   process.env.MAX_ORDER_NOTIONAL = "1000000";
   const snapshots: Array<Array<{ nodeId: string; status?: string; clientOrderIndex?: number }>> = [];
   try {
-    const results = await executeRecursive(
-      workflow,
+    await expect(executeRecursive(
+      { ...workflow, userId: undefined },
       "trigger",
       new Set(),
       async () => {},
       [],
       async (current) => { snapshots.push(current.map(({ nodeId, status, clientOrderIndex }) => ({ nodeId, status, clientOrderIndex }))); },
       "execution-1",
-    );
+    )).rejects.toThrow("Paper account owner is missing");
     const orderIndex = stableClientOrderIndex("execution-1", "trade");
-    expect(snapshots.map((snapshot) => snapshot[0]?.status)).toEqual(["pending", "simulating", "success"]);
+    expect(snapshots.map((snapshot) => snapshot[0]?.status)).toEqual(["pending", "failure"]);
     expect(snapshots.every((snapshot) => snapshot[0]?.clientOrderIndex === undefined)).toBe(true);
     expect(orderIndex).toBeGreaterThan(0);
-    expect(results[0]?.status).toBe("success");
+    expect(snapshots.some((snapshot) => snapshot[0]?.status === "success")).toBe(false);
   } finally {
     if (priorMode === undefined) delete process.env.TRADING_MODE;
     else process.env.TRADING_MODE = priorMode;

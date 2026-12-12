@@ -36,6 +36,8 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
   const placingTriggerRef = useRef(placingTrigger);
   const priceLinesRef = useRef(lines);
   const stopDropRef = useRef(onStopDrop);
+  const previousCandles = useRef<MarketCandle[]>([]);
+  const fitted = useRef(false);
   const intervalSeconds = interval * 60;
 
   useEffect(() => { placeTriggerRef.current = onPlaceTrigger; }, [onPlaceTrigger]);
@@ -46,6 +48,7 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    fitted.current = false; previousCandles.current = [];
     const chart = createChart(host, {
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: '#ffffff' }, textColor: '#64748b', attributionLogo: true },
@@ -142,14 +145,19 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
       value: candle.volume,
       color: candle.close >= candle.open ? 'rgba(15,159,131,0.42)' : 'rgba(228,92,105,0.42)',
     }));
-    candleSeries.setData(candleData);
-    volumeSeries.setData(volumeData);
+    const previous = previousCandles.current;
+    const incremental = previous.length > 0 && candles.length >= previous.length && candles.length <= previous.length + 1 && previous.slice(0, -1).every((candle, index) => candle === candles[index]);
+    if (incremental) {
+      for (let index = previous.length - 1; index < candleData.length; index++) { candleSeries.update(candleData[index]); volumeSeries.update(volumeData[index]); }
+    } else { candleSeries.setData(candleData); volumeSeries.setData(volumeData); }
+    previousCandles.current = candles;
   }, [candles]);
 
   useEffect(() => {
     const chart = chartRef.current;
     const candleSeries = candleSeriesRef.current;
-    if (!chart || !candleSeries || candles.length === 0) return;
+    if (!chart || !candleSeries || candles.length === 0 || fitted.current) return;
+    fitted.current = true;
     chart.timeScale().fitContent();
   }, [interval, candles.length]);
 
@@ -196,5 +204,5 @@ export function CandleChart({ candles, interval, lines, fills, placingTrigger, o
     return () => markerPlugin.setMarkers([]);
   }, [candles, fills, intervalSeconds]);
 
-  return <div className={`h-full min-h-[280px] w-full ${placingTrigger ? 'cursor-crosshair' : ''}`} ref={hostRef} aria-label="Kraken market candlestick chart" />;
+  return <><button type="button" className="absolute right-5 top-4 z-10 rounded border bg-white px-2 py-1 text-xs" onClick={() => chartRef.current?.timeScale().scrollToRealTime()}>Return to live</button><div className={`h-full min-h-[280px] w-full ${placingTrigger ? 'cursor-crosshair' : ''}`} ref={hostRef} aria-label="Kraken market candlestick chart" /></>;
 }

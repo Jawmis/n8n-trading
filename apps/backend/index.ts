@@ -1,3 +1,5 @@
+import { PaperEventModel } from '../shared/reliability-models';
+import { reconcileAccount, pauseEntries, pauseAssetEntries } from '../shared/paper-recovery';
 import express from 'express';
 import type { ErrorRequestHandler } from 'express';
 import mongoose from 'mongoose';
@@ -118,6 +120,45 @@ app.get("/trading/status", authMiddleware, (_req, res) => {
     }).catch(() => res.status(503).json({ message: "Trading status is temporarily unavailable" }));
 });
 
+app.get('/paper/events', authMiddleware, async (req, res) => {
+    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    res.flushHeaders();
+    let closed = false;
+    let busy = false;
+    let cursor = typeof req.query.after === 'string' && mongoose.isValidObjectId(req.query.after) ? req.query.after : null;
+    const send = (kind: string, value: unknown, id?: string) => res.write(`${id ? `id: ${id}\n` : ''}event: ${kind}\ndata: ${JSON.stringify(value)}\n\n`);
+    send('snapshot', {});
+    const tick = async () => {
+      if (closed || busy) return;
+      busy = true;
+      try {
+        const events = await PaperEventModel.find({ userId: req.userId, ...(cursor ? { _id: { $gt: cursor } } : {}) }).sort({ _id: 1 }).limit(100).lean();
+        for (const event of events) { if (closed) break; cursor = String(event._id); send('change', { kind: event.kind }, cursor); }
+        const quotes = await MarketQuoteModel.find().select('asset last capturedAt').lean();
+        if (!closed) send('quotes', { quotes, serverTime: Date.now() });
+      } catch { if (!closed) send('degraded', {}); }
+      finally { busy = false; }
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), 500);
+    const lifetime = setTimeout(() => res.end(), 60000); // Reauthenticate on reconnect, including revoked sessions.
+    req.on('close', () => { closed = true; clearInterval(timer); clearTimeout(lifetime); });
+});
+app.post('/paper/entries/pause', authMiddleware, async (req, res) => {
+    await pauseEntries(String(req.userId), 'Emergency pause requested');
+    res.json({ paused: true });
+});
+app.post('/paper/entries/recheck', authMiddleware, async (req, res) => {
+    const result = await reconcileAccount(String(req.userId), req.body?.resume === true);
+    res.status(result.ok ? 200 : 409).json(result);
+});
+app.post('/paper/asset/pause', authMiddleware, async (req, res) => {
+    const asset = z.enum(PAPER_ASSETS).safeParse(req.body?.asset);
+    if (!asset.success) { res.status(400).json({ message: 'Choose a supported asset' }); return; }
+    await pauseAssetEntries(String(req.userId), asset.data);
+    res.json({ paused: true });
+});
+
 app.get("/paper/portfolio", authMiddleware, async (req, res) => {
     try {
         res.json(await getPaperPortfolio(String(req.userId)));
@@ -127,6 +168,7 @@ app.get("/paper/portfolio", authMiddleware, async (req, res) => {
 });
 
 app.post("/workflow/:workflowId/paper-position/close", authMiddleware, async (req, res) => {
+    if (!/^[a-zA-Z0-9-]{1,128}$/.test(req.header('Idempotency-Key') ?? '')) { res.status(400).json({ message: 'A valid Idempotency-Key is required for position closes' }); return; }
     if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
     const parsed = z.object({ asset: z.enum(PAPER_ASSETS), side: z.enum(["long", "short"]), quantity: z.string().min(1) }).strict().safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ message: "Enter a valid position close" }); return; }
@@ -135,7 +177,7 @@ app.post("/workflow/:workflowId/paper-position/close", authMiddleware, async (re
     try {
         const quote = await MarketQuoteModel.findOne({ asset: parsed.data.asset }).lean();
         if (!quote || !quoteIsFresh(quote)) { res.status(409).json({ message: "A fresh market quote is required to close this paper position" }); return; }
-        const result = await submitPaperFill({ userId: String(req.userId), workflowId: String(workflow._id), nodeId: `position-close:${crypto.randomUUID()}`, asset: parsed.data.asset, side: parsed.data.side === "long" ? "short" : "long", quantity: parsed.data.quantity, reduceOnly: true, quote: quote as any });
+        const result = await submitPaperFill({ userId: String(req.userId), workflowId: String(workflow._id), commandKey: req.header("Idempotency-Key"), nodeId: `position-close:${crypto.randomUUID()}`, asset: parsed.data.asset, side: parsed.data.side === "long" ? "short" : "long", quantity: parsed.data.quantity, reduceOnly: true, quote: quote as any });
         res.json(result.result);
     } catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not close paper position" }); }
 });
@@ -177,13 +219,14 @@ app.get("/workflow/:workflowId/paper-limit-orders", authMiddleware, async (req, 
 });
 
 app.post("/workflow/:workflowId/paper-limit-orders", authMiddleware, async (req, res) => {
+    if (!/^[a-zA-Z0-9-]{1,128}$/.test(req.header('Idempotency-Key') ?? '')) { res.status(400).json({ message: 'A valid Idempotency-Key is required for limit orders' }); return; }
     if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
     const parsed = z.object({ asset: z.enum(PAPER_ASSETS), side: z.enum(["long", "short"]), quantity: z.string().min(1), limitPrice: z.string().min(1), reduceOnly: z.boolean().default(false) }).strict().safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ message: "Enter a valid paper limit order" }); return; }
     const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, userId: req.userId }).select("_id").lean();
     if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
     try {
-        const order = await placePaperLimitOrder({ userId: String(req.userId), workflowId: String(workflow._id), ...parsed.data });
+        const order = await placePaperLimitOrder({ requestKey: req.header("Idempotency-Key"), userId: String(req.userId), workflowId: String(workflow._id), ...parsed.data });
         res.status(201).json(order);
     } catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not place paper limit order" }); }
 });
@@ -912,6 +955,7 @@ export async function startServer() {
         throw new Error("MONGO_URL, JWT_SECRET, and CREDENTIAL_ENCRYPTION_KEY are required");
     }
     await mongoose.connect(MONGO_URL);
+    await PaperEventModel.init();
     await Promise.all([RequestLimitModel.init(), RuntimeControlModel.init(), RuntimeAuditModel.init(), PaperAccountModel.init(), PaperLedgerModel.init(), PaperLimitOrderModel.init(), PaperPositionStopModel.init(), PaperCycleArchiveModel.init(), MarketQuoteModel.init(), MarketFeedStatusModel.init()]);
     server = app.listen({ port: Number(process.env.PORT || 3000), ...(process.env.HOST ? { host: process.env.HOST } : {}) });
     return server;

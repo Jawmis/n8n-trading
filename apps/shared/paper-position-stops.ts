@@ -42,6 +42,7 @@ export async function deletePaperPositionStop(userId: string, asset: PaperAsset,
 }
 
 export async function processPaperPositionStops() {
+  await PaperPositionStopModel.updateMany({ status: 'triggering', triggeredAt: { $lt: new Date(Date.now() - 30000) } }, { $set: { status: 'active' } });
   const active = await PaperPositionStopModel.find({ status: "active" }).lean();
   for (const stop of active) {
     const quote = await MarketQuoteModel.findOne({ asset: stop.asset }).lean() as unknown as KrakenQuote | null;
@@ -52,6 +53,8 @@ export async function processPaperPositionStops() {
     const claim = await PaperPositionStopModel.findOneAndUpdate({ _id: stop._id, status: "active" }, { $set: { status: "triggering", triggeredAt: new Date() } }, { returnDocument: "after" });
     if (!claim) continue;
     try {
+      await WorkflowModel.updateOne({ _id: stop.workflowId }, { $set: { enabled: false } });
+      await cancelOpenWorkflowLimitOrders(String(stop.userId), stop.workflowId);
       const account = await PaperAccountModel.findOne({ userId: stop.userId, cycleId: stop.cycleId }).lean() as unknown as PaperAccountRecord | null;
       const position = account?.positions.find((item) => item.asset === stop.asset && item.side === stop.side);
       if (position) await submitPaperFill({ userId: String(stop.userId), workflowId: stop.workflowId, nodeId: `stop:${stop._id}`, asset: stop.asset as PaperAsset, side: stop.side === "long" ? "short" : "long", quantity: scaledToDecimal(position.quantityAtoms, QUANTITY_DECIMALS), reduceOnly: true, quote });

@@ -1,3 +1,5 @@
+import { subscribePaperStream } from '@/lib/paper-stream';
+import { apiPauseAsset } from '@/lib/http';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SUPPORTED_ASSETS } from 'common/types';
 import { apiCancelPaperLimitOrder, apiClosePaperPosition, apiDeletePaperPositionStop, apiError, apiGetMarketCandles, apiGetPaperPortfolio, apiListPaperLimitOrders, apiListPaperPositionStops, apiListWorkflowPaperFills, apiPlacePaperLimitOrder, apiSetPaperPositionStop, type MarketCandles, type MarketInterval, type PaperLimitOrder, type PaperPortfolio, type PaperPositionStop, type WorkflowPaperFill } from '@/lib/http';
@@ -27,6 +29,8 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
   const [orderPending, setOrderPending] = useState(false);
   const [orderMessage, setOrderMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [clock, setClock] = useState(Date.now());
   const [placing, setPlacing] = useState(false);
 
   const queryKey = `${workflowId}:${asset}:${interval}`;
@@ -57,11 +61,40 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     let active = true;
     const poll = async () => { if (active) await refresh(); };
     void poll();
-    const timer = window.setInterval(poll, 5000);
+    const timer = window.setInterval(poll, 30000);
     return () => { active = false; window.clearInterval(timer); };
   }, [refresh]);
 
   useEffect(() => { setData(null); setPlacing(false); }, [interval]);
+  useEffect(() => {
+    let alive = true;
+    let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshSoon = () => { if (snapshotTimer) return; snapshotTimer = setTimeout(() => { snapshotTimer = undefined; if (alive) void refresh(); }, 100); };
+    const unsubscribe = subscribePaperStream((kind, payload) => {
+      if (kind === 'connection') setConnected(payload.connected);
+      if (kind === 'snapshot' || kind === 'change') refreshSoon();
+      if (kind === 'quotes') {
+        const quote = payload.quotes.find((item: { asset: string }) => item.asset === asset);
+        if (!quote) return;
+        const time = new Date(quote.capturedAt).getTime();
+        const fresh = Date.now() - time >= 0 && Date.now() - time < 10000;
+        setData((current) => {
+          if (!current || !fresh) return current;
+          const price = Number(quote.last);
+          const bucket = Math.floor(time / 1000 / (interval * 60)) * interval * 60;
+          const candles = [...current.candles];
+          const last = candles.at(-1);
+          if (last && bucket === last.time) candles[candles.length - 1] = { ...last, close: price, high: Math.max(last.high, price), low: Math.min(last.low, price) };
+          else if (last && bucket > last.time) candles.push({ time: bucket, open: price, high: price, low: price, close: price, volume: 0, count: 0 });
+          return { ...current, currentPrice: price, quoteCapturedAt: quote.capturedAt, quoteFresh: true, candles };
+        });
+      }
+    });
+    const clockTimer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => { alive = false; unsubscribe(); clearTimeout(snapshotTimer); clearInterval(clockTimer); };
+  }, [asset, interval, refresh]);
+
+  const quoteFresh = connected && !!data?.quoteFresh && !!data.quoteCapturedAt && clock - new Date(data.quoteCapturedAt).getTime() >= 0 && clock - new Date(data.quoteCapturedAt).getTime() < 10000;
   useEffect(() => { if (!data?.quoteFresh) setPlacing(false); }, [data?.quoteFresh]);
   useEffect(() => { setData(null); setFills([]); setOrders([]); setStops([]); setPendingStop(null); setPlacing(false); }, [asset, workflowId]);
   useEffect(() => { setOrderQuantity(''); setLimitPrice(''); setReduceOnly(false); setOrderMessage(null); }, [asset]);
@@ -76,7 +109,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
   const previewLines: ChartPriceLine[] = useMemo(() => pendingStop ? [{ id: 'pending-stop-preview', price: pendingStop.price, color: '#f59e0b', title: `Confirm ${pendingStop.side.toUpperCase()} stop`, dashed: true }] : [], [pendingStop]);
   const chartLines = useMemo(() => [...lines, ...positionLines, ...orderLines, ...stopLines, ...previewLines], [lines, positionLines, orderLines, stopLines, previewLines]);
   const latest = data?.candles?.at(-1);
-  const canPlace = canEdit && !!data?.quoteFresh && data.currentPrice !== null && data.candles.length > 0;
+  const canPlace = canEdit && quoteFresh && data?.currentPrice !== null && (data?.candles.length ?? 0) > 0;
 
   async function submitLimitOrder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -117,17 +150,18 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
 
   async function closeAllAssetPositions() {
     const positions = (portfolio?.positions ?? []).filter((position) => position.asset === asset);
-    if (!canTrade || positions.length === 0 || !window.confirm(`Close all ${asset}/USD long and short paper positions at the next fresh quote?`)) return;
+    if (!canTrade || positions.length === 0 || !window.confirm(`Pause all ${asset} entry workflows, cancel entry orders, and close all long and short positions using fresh quotes?`)) return;
     setOrderPending(true);
     const failures: string[] = [];
     try {
+      await apiPauseAsset(asset);
       for (const position of positions) {
         try { await apiClosePaperPosition(workflowId, { asset, side: position.side, quantity: position.quantity }); }
         catch (error) { failures.push(`${position.side}: ${apiError(error, 'close failed')}`); }
       }
       setOrderMessage(failures.length ? `Some positions closed; ${failures.join('; ')}` : `All ${asset}/USD paper positions closed.`);
       await refresh();
-    } finally { setOrderPending(false); }
+    } catch (error) { setOrderMessage(apiError(error, 'Could not pause entries; no positions were closed.')); } finally { setOrderPending(false); }
   }
 
   async function confirmStop() {
@@ -165,12 +199,12 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       </div>
       <div className="flex items-center gap-3 text-right">
         <div><span className="block text-lg font-semibold tabular-nums tracking-tight">{data?.currentPrice ? `$${data.currentPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : latest ? `$${latest.close.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : '—'}</span><span className="text-[10px] uppercase tracking-wide text-slate-400">Last trade · USD</span></div>
-        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${data?.quoteFresh && !data.stale ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}><span className={`h-1.5 w-1.5 rounded-full ${data?.quoteFresh && !data.stale ? 'bg-emerald-500' : 'bg-amber-500'}`} />{data?.quoteFresh && !data.stale ? 'Live' : 'Stale'}</span>
+        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${quoteFresh ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}><span className={`h-1.5 w-1.5 rounded-full ${quoteFresh ? 'bg-emerald-500' : 'bg-amber-500'}`} />{!connected ? 'Disconnected · reconnecting' : quoteFresh ? 'Live' : 'Stale'}</span>
       </div>
     </div>
     {error && <p role="status" className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-900">{error} Chart-based trigger placement is paused until a fresh quote arrives.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
-      <div className="text-xs text-slate-500">{data?.candles.length ?? 0} candles <span className="mx-1 text-slate-300">·</span> Kraken public data <span className="mx-1 text-slate-300">·</span> 5 sec refresh</div>
+      <div className="text-xs text-slate-500">{data?.candles.length ?? 0} candles <span className="mx-1 text-slate-300">·</span> Kraken quotes · interim candles corrected by snapshots <span className="mx-1 text-slate-300">·</span> Live events · 30 sec snapshots</div>
       <button type="button" className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${placing ? 'border-teal-700 bg-teal-700 text-white' : 'border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100'}`} disabled={!canPlace} onClick={() => setPlacing((current) => !current)}>
         {placing ? 'Click chart to place · Cancel' : 'Add price trigger'}
       </button>
@@ -181,18 +215,18 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       </span>)}
     </div>}
     <section aria-label="Selected market positions" className="border-b px-4 py-3">
-      <div className="mb-2 flex items-center justify-between"><strong className="text-xs">{asset}/USD position management</strong>{canTrade && (portfolio?.positions ?? []).some((position) => position.asset === asset) && <button type="button" className="rounded border border-red-300 px-2 py-1 text-xs text-red-700 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closeAllAssetPositions()}>Close all {asset}</button>}</div>
+      <div className="mb-2 flex items-center justify-between"><strong className="text-xs">{asset}/USD position management</strong>{canTrade && (portfolio?.positions ?? []).some((position) => position.asset === asset) && <button type="button" className="rounded border border-red-300 px-2 py-1 text-xs text-red-700 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closeAllAssetPositions()}>Close all {asset}</button>}</div>
       <div className="grid gap-2 sm:grid-cols-2">
       {(portfolio?.positions ?? []).filter((position) => position.asset === asset).map((position) => <div key={position.side} className="rounded-lg border p-3 text-xs">
         <div className="flex items-center justify-between"><strong>{asset}/USD · {position.side.toUpperCase()}</strong><span className={position.unrealizedPnl && Number(position.unrealizedPnl) >= 0 ? 'text-emerald-700' : 'text-red-700'}>Unrealized P/L {position.unrealizedPnl === null ? 'Unavailable' : `$${Number(position.unrealizedPnl).toFixed(2)}`}</span></div>
         <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground"><span>Quantity: {position.quantity}</span><span>Average entry: ${Number(position.averageEntryPrice).toLocaleString()}</span><span>Mark: {position.markPrice === null ? 'Stale' : `$${Number(position.markPrice).toLocaleString()}`}</span><span>Est. close: {position.estimatedClosePrice === null ? '—' : `$${Number(position.estimatedClosePrice).toLocaleString()}`}</span></div>
-        {canTrade && <div className="mt-2 flex flex-wrap gap-2"><button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, (Number(position.quantity) / 2).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''), false)}>Reduce 50%</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700 disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void closePosition(position.side, position.quantity, true)}>Close {position.side}</button>{stops.some((stop) => stop.side === position.side && stop.status === 'active') ? <button type="button" className="rounded border border-red-200 px-2 py-1 text-red-700" disabled={orderPending} onClick={() => void removeStop(position.side)}>Remove stop</button> : <span className="self-center text-muted-foreground">Drag entry line to set stop</span>}</div>}
+        {canTrade && <div className="mt-2 flex flex-wrap gap-2"><button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closePosition(position.side, (Number(position.quantity) / 2).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''), false)}>Reduce 50%</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closePosition(position.side, position.quantity, true)}>Close {position.side}</button>{stops.some((stop) => stop.side === position.side && stop.status === 'active') ? <button type="button" className="rounded border border-red-200 px-2 py-1 text-red-700" disabled={orderPending} onClick={() => void removeStop(position.side)}>Remove stop</button> : <span className="self-center text-muted-foreground">Drag entry line to set stop</span>}</div>}
       </div>)}
       {!(portfolio?.positions ?? []).some((position) => position.asset === asset) && <p className="text-xs text-muted-foreground">No open {asset}/USD position. Each demo fill appears as a marker on the chart.</p>}
       </div>
     </section>
       <div className="relative min-h-[320px] flex-1 p-3">
-      {data?.candles.length ? <CandleChart candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onStopDrop={(lineId, price) => {
+      {data?.candles.length ? <CandleChart key={`${asset}:${interval}`} candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onStopDrop={(lineId, price) => {
         const side = lineId.replace(/^(position|stop)-/, '') as 'long' | 'short';
         if (side === 'long' || side === 'short') setPendingStop({ side, price: Number(price.toFixed(6)) });
       }} onPlaceTrigger={(price) => {
@@ -203,7 +237,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     </div>
     {pendingStop && <div role="dialog" aria-label="Confirm stop level" className="mx-3 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
       <span>Preview {pendingStop.side.toUpperCase()} stop at <strong>${pendingStop.price.toLocaleString(undefined, { maximumFractionDigits: 6 })}</strong> for the remaining position.</span>
-      <span className="flex gap-2"><button type="button" className="rounded border px-2 py-1" onClick={() => setPendingStop(null)}>Discard</button><button type="button" className="rounded bg-amber-800 px-2 py-1 text-white disabled:opacity-50" disabled={orderPending || !data?.quoteFresh} onClick={() => void confirmStop()}>{orderPending ? 'Saving…' : 'Confirm stop'}</button></span>
+      <span className="flex gap-2"><button type="button" className="rounded border px-2 py-1" onClick={() => setPendingStop(null)}>Discard</button><button type="button" className="rounded bg-amber-800 px-2 py-1 text-white disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void confirmStop()}>{orderPending ? 'Saving…' : 'Confirm stop'}</button></span>
     </div>}
     <details className="border-t px-4 py-3 text-sm">
       <summary className="cursor-pointer font-semibold">Place a resting paper limit order</summary>

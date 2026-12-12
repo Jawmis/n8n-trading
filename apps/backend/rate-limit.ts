@@ -32,7 +32,7 @@ export function createRateLimitMiddleware(store: RateLimitStore = mongoRateLimit
   return async function rateLimit(req: Request, res: Response, next: NextFunction) {
     if (["/healthz", "/readyz"].includes(req.path)) { next(); return; }
     const isAuth = req.path === "/signup" || req.path === "/signin";
-    const limit = isAuth ? 10 : 600;
+    const limit = isAuth ? 10 : 6000;
     const windowMs = 15 * 60_000;
     const now = Date.now();
     const windowStart = new Date(Math.floor(now / windowMs) * windowMs);

@@ -1,3 +1,4 @@
+import { paperEvent } from "./reliability-models";
 import mongoose from "mongoose";
 import { RuntimeControlModel } from "db/client";
 import {
@@ -8,7 +9,7 @@ import {
   type KrakenQuote, type PaperAccountRecord, type PaperAsset, type PositionSide,
 } from "./paper-portfolio";
 
-export type LimitOrderInput = { userId: string; workflowId: string; asset: PaperAsset; side: PositionSide; quantity: string; limitPrice: string; reduceOnly: boolean };
+export type LimitOrderInput = { requestKey?: string; userId: string; workflowId: string; asset: PaperAsset; side: PositionSide; quantity: string; limitPrice: string; reduceOnly: boolean };
 
 function orderView(order: Record<string, any>) {
   return {
@@ -31,6 +32,13 @@ export async function listPaperLimitOrders(userId: string, workflowId: string) {
 }
 
 export async function placePaperLimitOrder(input: LimitOrderInput) {
+  if (input.requestKey) {
+    const prior = await PaperLimitOrderModel.findOne({ userId: new mongoose.Types.ObjectId(input.userId), requestKey: input.requestKey }).lean();
+    if (prior) {
+      if (prior.asset !== input.asset || prior.side !== input.side || prior.quantityAtoms !== decimalToScaled(input.quantity, QUANTITY_DECIMALS).toString() || prior.limitPriceMicros !== decimalToScaled(input.limitPrice, USD_DECIMALS).toString() || prior.reduceOnly !== input.reduceOnly || prior.workflowId !== input.workflowId) throw new Error('Request ID already used for another order');
+      return orderView(prior);
+    }
+  }
   if (!PAPER_ASSETS.includes(input.asset) || !["long", "short"].includes(input.side)) throw new Error("Unsupported paper market or side");
   if (!/^\d+(?:\.\d{1,8})?$/.test(input.quantity.trim()) || !/^\d+(?:\.\d{1,6})?$/.test(input.limitPrice.trim())) throw new Error("Quantity supports 8 decimals and limit price supports 6 decimals");
   const quantityAtoms = decimalToScaled(input.quantity, QUANTITY_DECIMALS);
@@ -54,6 +62,7 @@ export async function placePaperLimitOrder(input: LimitOrderInput) {
     await session.withTransaction(async () => {
       const account = await PaperAccountModel.findOne({ userId: userObjectId }).session(session).lean() as unknown as PaperAccountRecord | null;
       if (!account) throw new Error("Paper account is unavailable");
+      if (!input.reduceOnly && account.entriesPaused) throw new Error("New entries are paused");
       if (input.reduceOnly) {
         const opposingSide = input.side === "long" ? "short" : "long";
         const position = account.positions.find((item) => item.asset === input.asset && item.side === opposingSide);
@@ -67,7 +76,8 @@ export async function placePaperLimitOrder(input: LimitOrderInput) {
       if (BigInt(account.cashMicros) - positionReserved - pendingReserved < reserved) throw new Error("Insufficient paper buying power for this limit order");
       const update = await PaperAccountModel.updateOne({ _id: account._id, version: account.version }, { $set: { pendingOrderReservedMicros: (pendingReserved + reserved).toString() }, $inc: { version: 1 } }, { session });
       if (update.matchedCount !== 1) throw new Error("Paper account changed; retry the order");
-      const [order] = await PaperLimitOrderModel.create([{ userId: userObjectId, workflowId: input.workflowId, cycleId: account.cycleId, asset: input.asset, side: input.side, quantityAtoms: quantityAtoms.toString(), limitPriceMicros: limitMicros.toString(), reduceOnly: input.reduceOnly, reservedMicros: reserved.toString(), status: "open" }], { session });
+      await paperEvent(userObjectId, "orders", {}, session);
+      const [order] = await PaperLimitOrderModel.create([{ requestKey: input.requestKey, userId: userObjectId, workflowId: input.workflowId, cycleId: account.cycleId, asset: input.asset, side: input.side, quantityAtoms: quantityAtoms.toString(), limitPriceMicros: limitMicros.toString(), reduceOnly: input.reduceOnly, reservedMicros: reserved.toString(), status: "open" }], { session });
       created = order.toObject();
     });
   } finally { await session.endSession(); }
@@ -82,7 +92,11 @@ export async function cancelPaperLimitOrder(userId: string, orderId: string) {
   try {
     await session.withTransaction(async () => {
       const order = await PaperLimitOrderModel.findOne({ _id: orderId, userId: userObjectId, status: "open" }).session(session).lean();
-      if (!order) throw new Error("Order is already filling, filled, cancelled, or unavailable");
+      if (!order) {
+        const prior = await PaperLimitOrderModel.findOne({ _id: orderId, userId: userObjectId, status: 'cancelled' }).session(session).lean();
+        if (prior) { cancelled = prior; return; }
+        throw new Error("Order is already filling, filled, or unavailable");
+      }
       const account = await PaperAccountModel.findOne({ userId: userObjectId, cycleId: order.cycleId }).session(session).lean() as unknown as PaperAccountRecord | null;
       if (!account) throw new Error("Paper account cycle changed");
       const pending = BigInt(account.pendingOrderReservedMicros ?? "0");
@@ -90,6 +104,7 @@ export async function cancelPaperLimitOrder(userId: string, orderId: string) {
       if (pending < reserved) throw new Error("Pending order reservation is inconsistent");
       const update = await PaperAccountModel.updateOne({ _id: account._id, version: account.version }, { $set: { pendingOrderReservedMicros: (pending - reserved).toString() }, $inc: { version: 1 } }, { session });
       if (update.matchedCount !== 1) throw new Error("Paper account changed; retry cancellation");
+      await paperEvent(userObjectId, "orders", {}, session);
       const changed = await PaperLimitOrderModel.findOneAndUpdate({ _id: order._id, status: "open" }, { $set: { status: "cancelled", completedAt: new Date() } }, { session, returnDocument: "after" });
       if (!changed) throw new Error("Order started filling before cancellation");
       cancelled = changed.toObject();
@@ -118,6 +133,7 @@ async function rejectClaimedOrder(order: Record<string, any>, reason: string) {
         const updated = await PaperAccountModel.updateOne({ _id: account._id, version: account.version }, { $set: { pendingOrderReservedMicros: (pending - reserved).toString() }, $inc: { version: 1 } }, { session });
         if (updated.matchedCount !== 1) throw new Error("Paper account changed during order rejection");
       }
+      await paperEvent(current.userId, "orders", {}, session);
       const updatedOrder = await PaperLimitOrderModel.updateOne({ _id: current._id, status: "filling" }, { $set: { status: "rejected", completedAt: new Date(), rejectReason: reason.slice(0, 240) } }, { session });
       if (updatedOrder.matchedCount !== 1) throw new Error("Limit order status changed during rejection");
     });

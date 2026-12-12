@@ -57,7 +57,7 @@ export function getAuthToken(): string | null {
   return sessionStorage.getItem(TOKEN_KEY);
 }
 
-const api = axios.create({ baseURL: BASE_URL });
+const api = axios.create({ baseURL: BASE_URL, timeout: 12000 });
 
 api.interceptors.request.use((config) => {
   const token = getAuthToken();
@@ -78,6 +78,26 @@ api.interceptors.response.use(
     return Promise.reject(error);
   },
 );
+
+// Keep ambiguous commands stable across retries and page refreshes.
+async function paperCommand<T>(path: string, body: unknown): Promise<T> {
+  const fingerprint = JSON.stringify([getAuthToken(), path, body]);
+  const storageKey = `paper-command:${fingerprint}`;
+  const requestId = sessionStorage.getItem(storageKey) ?? crypto.randomUUID();
+  sessionStorage.setItem(storageKey, requestId);
+  try {
+    const response = await api.post<T>(path, body, { headers: { 'Idempotency-Key': requestId } });
+    sessionStorage.removeItem(storageKey);
+    window.dispatchEvent(new Event('paper-state-changed'));
+    return response.data;
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response && [400, 401, 403, 404, 422].includes(error.response.status)) sessionStorage.removeItem(storageKey);
+    throw error;
+  }
+}
+export async function apiPauseEntries() { await api.post('/paper/entries/pause'); window.dispatchEvent(new Event('paper-state-changed')); }
+export async function apiRecheckEntries(resume = false) { const result = await api.post('/paper/entries/recheck', { resume }); window.dispatchEvent(new Event('paper-state-changed')); return result.data; }
+export async function apiPauseAsset(asset: string) { await api.post('/paper/asset/pause', { asset }); }
 
 // Route-specific helpers (one per backend route)
 export async function apiSignup(body: { username: string; password: string; invitationCode: string }): Promise<IdResponse> {
@@ -193,12 +213,10 @@ export async function apiListPaperLimitOrders(workflowId: string): Promise<Paper
   return res.data;
 }
 export async function apiPlacePaperLimitOrder(workflowId: string, order: { asset: string; side: 'long' | 'short'; quantity: string; limitPrice: string; reduceOnly: boolean }): Promise<PaperLimitOrder> {
-  const res = await api.post<PaperLimitOrder>(`/workflow/${workflowId}/paper-limit-orders`, order);
-  return res.data;
+  return paperCommand<PaperLimitOrder>(`/workflow/${workflowId}/paper-limit-orders`, order);
 }
 export async function apiCancelPaperLimitOrder(workflowId: string, orderId: string): Promise<PaperLimitOrder> {
-  const res = await api.post<PaperLimitOrder>(`/workflow/${workflowId}/paper-limit-orders/${orderId}/cancel`);
-  return res.data;
+  return paperCommand<PaperLimitOrder>(`/workflow/${workflowId}/paper-limit-orders/${orderId}/cancel`, {});
 }
 
 export async function apiListWorkflows(): Promise<Workflow[]> {
@@ -246,6 +264,9 @@ export async function apiTradingStatus(): Promise<TradingStatus> {
 export type PaperPortfolio = {
   account: {
     cycleId: string;
+    entriesPaused?: boolean;
+    pauseReason?: string | null;
+    reconciliationErrors?: string[];
     seedBalance: string;
     cash: string;
     reservedBuyingPower: string;
@@ -279,8 +300,7 @@ export async function apiGetPaperPortfolio(): Promise<PaperPortfolio> {
 }
 
 export async function apiClosePaperPosition(workflowId: string, body: { asset: string; side: 'long' | 'short'; quantity: string }): Promise<Record<string, unknown>> {
-  const res = await api.post<Record<string, unknown>>(`/workflow/${workflowId}/paper-position/close`, body);
-  return res.data;
+  return paperCommand<Record<string, unknown>>(`/workflow/${workflowId}/paper-position/close`, body);
 }
 export type PaperPositionStop = { id: string; workflowId: string; asset: string; side: 'long' | 'short'; stopPrice: string; quantity: string; status: 'active' | 'triggering'; triggeredAt: string | null };
 export async function apiListPaperPositionStops(workflowId: string, asset: string): Promise<PaperPositionStop[]> {

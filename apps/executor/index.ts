@@ -1,3 +1,6 @@
+import { PaperAccountModel, PaperLedgerModel, MarketQuoteModel, MarketFeedStatusModel } from '../shared/paper-portfolio';
+import { PaperEventModel } from '../shared/reliability-models';
+import { reconcileAccount } from '../shared/paper-recovery';
 import mongoose from "mongoose";
 import { ExecutionModel, RequestLimitModel, RuntimeControlModel, WorkflowModel } from "db/client";
 import { executeWorkflow, type WorkflowLike } from "./execute";
@@ -17,6 +20,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 let stopping = false;
 let healthServer: ReturnType<typeof Bun.serve> | undefined;
 let pollCount = 0;
+let lastProgressAt = Date.now();
+let stageErrors: Record<string, string> = {};
 let jobsStarted = 0;
 let priceTriggersCrossed = 0;
 let priceTriggerJobsEnqueued = 0;
@@ -30,7 +35,7 @@ function startHealthServer() {
     fetch(request) {
       const path = new URL(request.url).pathname;
       if (path === "/healthz") return Response.json({ status: "ok" });
-      if (path === "/readyz") return Response.json({ status: mongoose.connection.readyState === 1 ? "ready" : "not_ready" }, { status: mongoose.connection.readyState === 1 ? 200 : 503 });
+      if (path === "/readyz") return Response.json({ status: mongoose.connection.readyState === 1 && Date.now() - lastProgressAt < 30000 ? "ready" : "not_ready", lastProgressAt, stageErrors }, { status: mongoose.connection.readyState === 1 && Date.now() - lastProgressAt < 30000 ? 200 : 503 });
       if (path === "/metrics") return new Response([
         "# TYPE executor_polls_total counter",
         `executor_polls_total ${pollCount}`,
@@ -153,6 +158,7 @@ async function claimAndStartJob(now: number): Promise<boolean> {
       $unset: { queueKey: 1, activeKey: 1 },
     },
   );
+  await ExecutionModel.updateMany({ status: 'pending', 'snapshot.nodes': { $elemMatch: { type: 'lighter', 'data.metadata.reduceOnly': { $ne: true } } }, startTime: { $lt: new Date(now - 10000) } }, { $set: { status: 'cancelled', endTime: new Date(now), error: 'Queued market entry expired after 10 seconds' }, $unset: { activeKey: 1, queueKey: 1 } });
   const job = await ExecutionModel.findOneAndUpdate(
     {
       $or: [
@@ -177,13 +183,18 @@ async function claimAndStartJob(now: number): Promise<boolean> {
   return true;
 }
 
-export async function pollOnce(now = Date.now()): Promise<number> {
+export type PollStages = { stops?: () => Promise<void>; orders?: () => Promise<void>; schedule?: (now: number) => Promise<void> };
+export async function pollOnce(now = Date.now(), stages: PollStages = {}): Promise<number> {
   pollCount += 1;
-  await enqueueTimerJobs(now);
-  await fillEligiblePaperLimitOrders();
-  await processPaperPositionStops();
+  stageErrors = {};
+  // A protection failure blocks new exposure for this pass. It cannot be hidden by a timer failure.
+  try { await (stages.stops ?? processPaperPositionStops)(); }
+  catch (error) { stageErrors.stops = String(error); lastProgressAt = Date.now(); return 0; }
+  try { await (stages.orders ?? fillEligiblePaperLimitOrders)(); } catch (error) { stageErrors.orders = String(error); }
+  try { await (stages.schedule ?? enqueueTimerJobs)(now); } catch (error) { stageErrors.timers = String(error); }
   let started = 0;
   while (!stopping && activeJobs.size < 10 && await claimAndStartJob(now)) started += 1;
+  lastProgressAt = Date.now();
   jobsStarted += started;
   return started;
 }
@@ -198,6 +209,14 @@ export async function startPolling() {
   const globals = globalThis as typeof globalThis & { PRICE_FEED?: PriceFeed; PAPER_PRICE_FEED?: KrakenSpotFeed };
   globals.PRICE_FEED = marketFeed;
   globals.PAPER_PRICE_FEED = marketFeed;
+  await Promise.all([PaperAccountModel.init(), PaperLedgerModel.init(), PaperEventModel.init(), MarketQuoteModel.init(), MarketFeedStatusModel.init()]);
+  for (const account of await PaperAccountModel.find().lean()) {
+    const wasPaused = account.entriesPaused === true;
+    await PaperAccountModel.updateOne({ _id: account._id }, { $set: { entriesPaused: true, pauseReason: account.pauseReason || 'Startup reconciliation' }, $inc: { version: 1 } });
+    await reconcileAccount(String(account.userId), !wasPaused);
+  }
+  // A new worker seeds crossings from the first fresh quote, never from a pre-outage baseline.
+  await WorkflowModel.updateMany({}, { $set: { priceState: {} } });
   await marketFeed.start();
   console.log("[executor] connected to MongoDB");
   startHealthServer();

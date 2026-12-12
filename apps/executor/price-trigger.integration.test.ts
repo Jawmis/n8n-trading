@@ -49,13 +49,24 @@ describe("price trigger executor integration", () => {
     ExecutionModel.findOneAndUpdate = (async () => null) as unknown as typeof ExecutionModel.findOneAndUpdate;
     (globalThis as typeof globalThis & { PRICE_FEED?: unknown }).PRICE_FEED = { getPrice: async () => ({ price: quote, timestamp: 100_000 }) };
 
-    await pollOnce(100_000);
+    await pollOnce(100_000, { stops: async () => {}, orders: async () => {} });
     expect(workflow.priceState.trigger).toBe(99);
     expect(enqueued).toHaveLength(0);
     quote = 101;
-    await pollOnce(100_001);
+    await pollOnce(100_001, { stops: async () => {}, orders: async () => {} });
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]?.kind).toBe("price");
     expect(String(enqueued[0]?.queueKey)).toContain("workflow-price-test:trigger:");
   });
+});
+
+test('protection runs before entry stages and a protection failure blocks new exposure', async () => {
+  const calls: string[] = [];
+  const started = await pollOnce(Date.now(), {
+    stops: async () => { calls.push('stops'); throw new Error('Protection unavailable'); },
+    orders: async () => { calls.push('orders'); },
+    schedule: async () => { calls.push('timers'); },
+  });
+  expect(started).toBe(0);
+  expect(calls).toEqual(['stops']);
 });

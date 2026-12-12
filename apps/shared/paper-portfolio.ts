@@ -1,4 +1,5 @@
 import mongoose, { Schema } from "mongoose";
+import { paperEvent } from "./reliability-models";
 import { ExecutionModel } from "db/client";
 
 export const USD_DECIMALS = 6;
@@ -38,6 +39,9 @@ const PaperAccountSchema = new Schema({
   realizedPnlMicros: { type: String, required: true },
   feesPaidMicros: { type: String, required: true },
   pendingOrderReservedMicros: { type: String, required: true, default: "0" },
+  entriesPaused: { type: Boolean, default: true },
+  pauseReason: { type: String },
+  reconciliationErrors: { type: [String], default: [] },
   positions: { type: [PositionSchema], default: [] },
   version: { type: Number, required: true, default: 0 },
 }, { timestamps: true });
@@ -70,6 +74,7 @@ PaperLedgerSchema.index({ userId: 1, createdAt: -1 });
 PaperLedgerSchema.index({ executionId: 1, nodeId: 1 }, { unique: true, partialFilterExpression: { executionId: { $type: "string" }, nodeId: { $type: "string" } } });
 
 const PaperLimitOrderSchema = new Schema({
+  requestKey: { type: String },
   userId: { type: mongoose.Schema.Types.ObjectId, required: true, ref: "Users" },
   workflowId: { type: String, required: true },
   cycleId: { type: String, required: true },
@@ -85,6 +90,7 @@ const PaperLimitOrderSchema = new Schema({
   rejectReason: { type: String },
   result: { type: Schema.Types.Mixed },
 }, { timestamps: true });
+PaperLimitOrderSchema.index({ userId: 1, requestKey: 1 }, { unique: true, partialFilterExpression: { requestKey: { $type: "string" } } });
 PaperLimitOrderSchema.index({ status: 1, createdAt: 1 });
 PaperLimitOrderSchema.index({ userId: 1, workflowId: 1, createdAt: -1 });
 
@@ -106,6 +112,9 @@ const PaperCycleArchiveSchema = new Schema({
   cashMicros: { type: String, required: true },
   realizedPnlMicros: { type: String, required: true },
   feesPaidMicros: { type: String, required: true },
+  entriesPaused: { type: Boolean, default: true },
+  pauseReason: { type: String },
+  reconciliationErrors: { type: [String], default: [] },
   positions: { type: [PositionSchema], default: [] },
 }, { timestamps: true });
 PaperCycleArchiveSchema.index({ userId: 1, cycleId: 1 }, { unique: true });
@@ -210,7 +219,7 @@ export async function ensurePaperAccount(userId: string) {
   try {
     const account = await PaperAccountModel.findOneAndUpdate(
       { userId: objectId },
-      { $setOnInsert: { userId: objectId, cycleId: crypto.randomUUID(), seedMicros, cashMicros: seedMicros, realizedPnlMicros: "0", feesPaidMicros: "0", pendingOrderReservedMicros: "0", positions: [], version: 0 } },
+      { $setOnInsert: { userId: objectId, cycleId: crypto.randomUUID(), seedMicros, cashMicros: seedMicros, realizedPnlMicros: "0", feesPaidMicros: "0", pendingOrderReservedMicros: "0", positions: [], version: 0, entriesPaused: true, pauseReason: "Initial account verification required" } },
       { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
     if (!account) throw new Error("Could not initialize paper account");
@@ -224,7 +233,7 @@ export async function ensurePaperAccount(userId: string) {
 }
 
 export type PositionRecord = { asset: PaperAsset; side: PositionSide; quantityAtoms: string; entryNotionalMicros: string; reservedMicros: string };
-export type PaperAccountRecord = { _id: mongoose.Types.ObjectId; userId: mongoose.Types.ObjectId; cycleId: string; seedMicros: string; cashMicros: string; realizedPnlMicros: string; feesPaidMicros: string; pendingOrderReservedMicros?: string; positions: PositionRecord[]; version: number };
+export type PaperAccountRecord = { entriesPaused?: boolean; pauseReason?: string; reconciliationErrors?: string[]; _id: mongoose.Types.ObjectId; userId: mongoose.Types.ObjectId; cycleId: string; seedMicros: string; cashMicros: string; realizedPnlMicros: string; feesPaidMicros: string; pendingOrderReservedMicros?: string; positions: PositionRecord[]; version: number };
 
 export async function getLatestQuotes() {
   return await MarketQuoteModel.find({ asset: { $in: PAPER_ASSETS } }).lean() as unknown as KrakenQuote[];
@@ -278,6 +287,9 @@ export async function getPaperPortfolio(userId: string) {
   return {
     account: {
       cycleId: account.cycleId,
+      entriesPaused: account.entriesPaused === true,
+      pauseReason: account.pauseReason ?? null,
+      reconciliationErrors: account.reconciliationErrors ?? [],
       seedBalance: scaledToDecimal(BigInt(account.seedMicros), USD_DECIMALS),
       cash: scaledToDecimal(cash, USD_DECIMALS),
       reservedBuyingPower: scaledToDecimal(reserved, USD_DECIMALS),
@@ -326,6 +338,7 @@ export async function resetPaperPortfolio(userId: string) {
         userId: userObjectId, cycleId: current.cycleId, archivedAt: new Date(), seedMicros: current.seedMicros,
         cashMicros: current.cashMicros, realizedPnlMicros: current.realizedPnlMicros, feesPaidMicros: current.feesPaidMicros, positions: current.positions,
       }], { session });
+      await paperEvent(userObjectId, "portfolio", {}, session);
       await PaperLedgerModel.create([{
         eventId: `reset:${current.cycleId}`, userId: userObjectId, cycleId: current.cycleId, kind: "reset", feeMicros: "0", slippageBps: 0,
         realizedPnlMicros: "0", reserveDeltaMicros: "0", balanceAfterMicros: seed.toString(), reason: "User reset paper portfolio",
@@ -357,9 +370,11 @@ export async function submitPaperFill(input: {
   quantity: string | number;
   reduceOnly: boolean;
   guardPrice?: string | number;
+  commandKey?: string;
   limitOrderId?: string;
   quote: KrakenQuote;
 }) {
+  if (input.quote.asset !== input.asset) throw new Error("Quote asset does not match the paper order");
   if (!quoteIsFresh(input.quote)) throw new Error("Kraken quote is stale; no paper fill was recorded");
   const account = await ensurePaperAccount(input.userId);
   const userObjectId = new mongoose.Types.ObjectId(input.userId);
@@ -384,7 +399,7 @@ export async function submitPaperFill(input: {
   const maxNotional = decimalToScaled(process.env.MAX_ORDER_NOTIONAL ?? "1000000", USD_DECIMALS, "down");
   if (quantityAtoms > maxQuantity) throw new Error("Order quantity exceeds MAX_ORDER_QUANTITY");
   if (orderNotional > maxNotional) throw new Error("Order notional exceeds MAX_ORDER_NOTIONAL");
-  const eventId = input.limitOrderId ? `limit:${input.limitOrderId}` : input.executionId ? `${input.executionId}:${input.nodeId}` : crypto.randomUUID();
+  const eventId = input.commandKey ? `command:${input.userId}:${input.commandKey}` : input.nodeId.startsWith("stop:") ? input.nodeId : input.limitOrderId ? `limit:${input.limitOrderId}` : input.executionId ? `${input.executionId}:${input.nodeId}` : crypto.randomUUID();
   const session = await mongoose.startSession();
   let committedResult: Record<string, unknown> | undefined;
   let updatedResults: Array<Record<string, unknown>> | undefined;
@@ -393,11 +408,20 @@ export async function submitPaperFill(input: {
       if (!quoteIsFresh(input.quote)) throw new Error("Kraken quote became stale before the paper fill");
       const duplicate = await PaperLedgerModel.findOne({ eventId }).session(session).lean();
       if (duplicate) {
+        if (duplicate.asset !== input.asset || duplicate.result?.side !== input.side || duplicate.workflowId !== input.workflowId || duplicate.quantityAtoms !== quantityAtoms.toString()) throw new Error('Request ID was already used for a different trade');
         committedResult = duplicate.result as Record<string, unknown>;
         return;
       }
       const current = await PaperAccountModel.findOne({ userId: userObjectId }).session(session).lean() as unknown as PaperAccountRecord | null;
       if (!current) throw new Error("Paper account not found");
+      if (!input.reduceOnly && current.entriesPaused) throw new Error(`New entries paused: ${current.pauseReason ?? 'account safety check'}`);
+      if (!input.reduceOnly && input.workflowId) {
+        const { WorkflowModel } = await import('db/client');
+        const workflow = await WorkflowModel.findById(input.workflowId).session(session).lean();
+        if (!workflow?.enabled) throw new Error('Workflow is paused; new entry blocked');
+        // Serialize entry fills with workflow pause/stop operations.
+        await WorkflowModel.updateOne({ _id: workflow._id, enabled: true }, { $set: { lastEntryAt: new Date() } }, { session, strict: false });
+      }
       const limitOrder = input.limitOrderId ? await PaperLimitOrderModel.findOne({ _id: input.limitOrderId, userId: userObjectId, cycleId: current.cycleId, status: "filling" }).session(session).lean() : null;
       if (input.limitOrderId && !limitOrder) throw new Error("Limit order was cancelled or its account cycle changed");
       const limitReservation = BigInt(limitOrder?.reservedMicros ?? "0");
@@ -476,6 +500,7 @@ export async function submitPaperFill(input: {
         cashAfter: scaledToDecimal(cashAfter, USD_DECIMALS),
         availableBuyingPowerAfter: scaledToDecimal(cashAfter - reserveTotal - reserveDelta, USD_DECIMALS),
       };
+      await paperEvent(userObjectId, "portfolio", {}, session);
       await PaperLedgerModel.create([{
         eventId, userId: userObjectId, cycleId: current.cycleId, kind: "fill", executionId: input.executionId, workflowId: input.workflowId, nodeId: input.nodeId,
         asset: input.asset, side: positionSide, quantityAtoms: quantityAtoms.toString(), fillPriceMicros: fillMicros.toString(),
@@ -539,6 +564,7 @@ export async function forceCloseShortsAtRiskLimit(quote: KrakenQuote) {
             $inc: { version: 1 },
           }, { session });
           if (update.matchedCount !== 1) throw new Error("Paper account changed concurrently; retry forced close");
+          await paperEvent(current.userId, "portfolio", {}, session);
           await PaperLedgerModel.create([{
             eventId, userId: current.userId, cycleId: current.cycleId, kind: "forced-close", asset: quote.asset, side: "short", quantityAtoms: position.quantityAtoms,
             fillPriceMicros: targetPrice.toString(), bidMicros: decimalToScaled(quote.bid, USD_DECIMALS).toString(), askMicros: askMicros.toString(), lastMicros: decimalToScaled(quote.last, USD_DECIMALS).toString(),

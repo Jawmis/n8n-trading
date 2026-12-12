@@ -1,3 +1,5 @@
+import { RecoveryStatus } from '@/component/RecoveryStatus';
+import { EntrySafetyControl } from '@/component/EntrySafetyControl';
 import '@xyflow/react/dist/style.css';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import Landing from '@/pages/Landing';
@@ -10,7 +12,7 @@ import PaperPortfolioPage from '@/pages/PaperPortfolio';
 import { getAuthToken } from '@/lib/http';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  return getAuthToken() ? children : <Navigate to="/auth" replace />;
+  return getAuthToken() ? <><RecoveryStatus /><EntrySafetyControl />{children}</> : <Navigate to="/auth" replace />;
 }
 
 export default function App() {

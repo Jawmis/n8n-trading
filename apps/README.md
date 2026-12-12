@@ -16,7 +16,7 @@ From the monorepo root:
 bun apps/dev-local.ts start
 ```
 
-This creates `apps/.env.local` with local secrets and an invitation code on first run, starts a MongoDB 8.0 single node replica set in Docker, then runs the API, executor, and Vite client directly under Bun. The runner checks API, executor health, and client ports, choosing the next available loopback port when a default is occupied, and prints the client URL and invitation code. API and database ports bind to loopback. Ctrl+C stops the app process groups and leaves MongoDB data running.
+This creates `apps/.env.local` with local secrets and an invitation code on first run, starts a MongoDB 8.0 single node replica set in Docker, takes a backup of the `trading` database, then runs the API, executor, and Vite client directly under Bun with independent crash/stall recovery. The runner checks API, executor health, and client ports, choosing the next available loopback port when a default is occupied, and prints the client URL and invitation code. API and database ports bind to loopback. Ctrl+C stops the app process groups and leaves MongoDB data running.
 
 ```sh
 bun apps/dev-local.ts stop
@@ -32,6 +32,22 @@ bun apps/dev-local.ts restore apps/.local-paper/backups/paper-<timestamp>.ejson 
 ```
 
 Backups live under ignored `apps/.local-paper/backups/`. Restore drops and replaces the local `trading` database; the explicit `--confirm` flag is required. Keep backups private because they contain account and workflow data.
+
+## Recovery controls
+
+Restart the runner once after this upgrade to load its new supervision and client environment settings. It shows service recovery in the UI and stops automatic retries after five failures in two minutes. Use **Retry stopped services** or type `r` and Enter in the runner terminal. A stopped runner must be restarted from the terminal.
+
+Accounts expose **Emergency pause entries** and **Recheck and resume entries**. New accounts require a successful recheck before opening trades. Pausing entries preserves protective stops and reduce-only exits. `Close all` pauses the selected asset's entry workflows and cancels entry orders before closing. The chart reconnects automatically, preserves your historical view, and offers **Return to live**.
+
+Run focused recovery checks from the monorepo root against the local replica set:
+
+```sh
+RUN_INTEGRATION_TESTS=1 bun test ./apps/shared/recovery.integration.test.ts
+RUN_INTEGRATION_TESTS=1 bun test ./apps/backend/reliability.integration.ts
+bun test ./apps/local-supervisor.test.ts
+```
+
+These checks use separate temporary test databases. The architecture document describes exact guarantees, simulation assumptions, and remaining verification limits.
 
 ## Paper simulator behavior
 
