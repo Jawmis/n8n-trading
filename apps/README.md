@@ -35,7 +35,7 @@ Backups live under ignored `apps/.local-paper/backups/`. Restore drops and repla
 
 ## Paper simulator behavior
 
-For a clean local walkthrough, open the dashboard and choose **Create BTC demo**. It creates a paused, published workflow that buys 0.0001 BTC every 10 seconds for six successful runs. Review the chart and position controls, then enable it to start. The paper account is preserved; the demo does not reset balances or positions.
+For a clean local walkthrough, open the dashboard and choose **Create BTC demo**. It creates a paused, published workflow that buys 0.0001 BTC every 10 seconds for six successful runs. Review the chart and position controls, then enable it to start. Edit the timer to change its interval or optional successful-run limit (1–100; blank repeats until paused). The dashboard refreshes balances and workflow status every five seconds. The paper account is preserved; the demo does not reset balances or positions.
 
 - Each user receives a shared $10,000 USD-denominated paper account across workflows. No deposits or withdrawals exist.
 - Orders use Kraken public spot bid/ask, one immediate full simulated fill, 0.80% estimated fees and 10 bps extra slippage by default. The last trade is used for price-trigger crossings.

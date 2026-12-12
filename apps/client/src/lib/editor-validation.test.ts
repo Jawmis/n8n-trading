@@ -7,6 +7,13 @@ describe("workflow editor validation", () => {
     expect(validateEditorNode("timer", { time: 60 })).toBeNull();
   });
 
+  test("timer run limits accept bounded integers and unlimited repetition", () => {
+    expect(validateEditorNode("timer", { time: 10, maxRuns: 6 })).toBeNull();
+    for (const maxRuns of [0, -1, 1.5, 101, NaN]) {
+      expect(validateEditorNode("timer", { time: 10, maxRuns })).toContain("Run limit");
+    }
+  });
+
   test("requires a positive trading quantity without requiring a paper credential", () => {
     const metadata = { type: "LONG" as const, symbol: "BTC" as const, qty: 0 };
     expect(validateEditorNode("lighter", metadata)).toContain("Quantity");

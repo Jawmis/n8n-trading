@@ -27,6 +27,12 @@ Synthetic short opening notional is reserved as its loss budget. On fresh quote 
 
 Order events are idempotent by execution and node. Account version checks guard concurrent account changes. Portfolio reset archives the ending cycle, records a reset ledger event, and creates a fresh cycle. The UI includes recent ledger events and archived cycle summaries.
 
+## Interface consistency
+
+The dashboard refreshes workflows, account balances, and feed readiness every five seconds and lists all workflows. Failed portfolio refreshes clear the displayed account values so an old balance is not presented as current. The timer editor exposes an optional 1–100 successful-run limit; blank means unlimited repetition. Trigger submissions contain only fields allowed for their trigger type.
+
+Chart refreshes are scoped to workflow, asset, and interval. Responses for a previous selection or superseded request are discarded. Switching asset or workflow clears candles, fills, order overlays, stop overlays, and unconfirmed stop previews before loading the new selection.
+
 ## Operational controls and limits
 
 The workflow editor pairs a Kraken candlestick chart with the React Flow graph. The chart uses an authenticated API proxy to Kraken public OHLC, needs no exchange API key, and is subject to Kraken availability and rate limits. Kraken returns at most 720 intervals, including the current interval. The UI refreshes every five seconds, defaults to 15 minutes, and supports BTC/USD, ETH/USD, and SOL/USD. Selecting a chart asset updates all draft trade actions and price triggers. The trigger editor can configure a timer or price crossing; each workflow has one trigger, and switching trigger type preserves the node's action connections. Chart clicks create or replace the workflow's single draft price trigger; direction defaults from the current fresh last-trade quote and remains editable. Trigger levels are rendered as labeled chart price lines and included in the visible price scale. Chart interval changes affect display only: published trigger crossings use Kraken last-trade quotes. Workflow fill markers are filtered to the current workflow and selected asset; average-entry lines summarize account positions.
@@ -44,3 +50,7 @@ Position stops are persisted per owner, account cycle, asset, and long/short sid
 Live execution is blocked at API and executor startup and dispatch. Credentials and workflow sharing are disabled in this release. Signups require the local invitation code printed at startup. Quote freshness is bounded by `PRICE_FEED_MAX_AGE_MS`; stale data blocks order submission and crossings are reseeded after a data gap. The runner's backup uses Mongo shell Extended JSON; restore requires an explicit confirmation flag and replaces the local `trading` database.
 
 This code is not an approval for commercial or public use. Before any outside-user pilot, stop and obtain appropriate securities/commodities, broker, privacy, consumer, tax, and entity advice. Add counsel-approved geography and eligibility checks, age and state attestation, terms/risk disclosures, privacy and retention policies, account deletion, abuse controls, production secrets, monitoring, recovery testing, and a security review. The current signup path and app are intentionally restricted to local testing.
+
+## Verification gaps
+
+The client production build and editor/DTO tests pass. The current executor test fixtures need reconciliation with the database-backed paper path: `execute.test.ts` waits on paper fill persistence, and `price-trigger.integration.test.ts` does not stub the limit-order and position-stop work performed by `pollOnce`. Both time out without those dependencies. The atomic fill, stop, order cancellation, reset, and restart paths still require a Mongo replica-set integration run before this architecture can be considered fully verified. Browser verification of chart drag behavior and responsive layouts is also outstanding.

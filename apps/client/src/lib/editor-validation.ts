@@ -4,6 +4,9 @@ import type { PriceTriggerMetadata, TimerNodeMetadata, TradingMetadata } from "c
 export function validateEditorNode(kind: NodeKind, metadata: NodeMetadata, credentialId?: string): string | null {
   const fields = metadata as Partial<TimerNodeMetadata & PriceTriggerMetadata & TradingMetadata>;
   if (kind === "timer") {
+    if (fields.maxRuns !== undefined && (!Number.isInteger(fields.maxRuns) || fields.maxRuns < 1 || fields.maxRuns > 100)) {
+      return "Run limit must be a whole number from 1 to 100, or blank for unlimited.";
+    }
     return typeof fields.time === "number" && Number.isFinite(fields.time) && fields.time > 0
       ? null
       : "Timer interval must be greater than zero seconds.";

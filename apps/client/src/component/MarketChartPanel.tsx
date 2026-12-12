@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SUPPORTED_ASSETS } from 'common/types';
 import { apiCancelPaperLimitOrder, apiClosePaperPosition, apiDeletePaperPositionStop, apiError, apiGetMarketCandles, apiGetPaperPortfolio, apiListPaperLimitOrders, apiListPaperPositionStops, apiListWorkflowPaperFills, apiPlacePaperLimitOrder, apiSetPaperPositionStop, type MarketCandles, type MarketInterval, type PaperLimitOrder, type PaperPortfolio, type PaperPositionStop, type WorkflowPaperFill } from '@/lib/http';
 import { CandleChart, type ChartPriceLine } from '@/component/CandleChart';
@@ -29,7 +29,13 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
   const [error, setError] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
 
+  const queryKey = `${workflowId}:${asset}:${interval}`;
+  const currentQuery = useRef(queryKey);
+  currentQuery.current = queryKey;
+  const requestId = useRef(0);
+
   const refresh = useCallback(async () => {
+    const id = ++requestId.current;
     const results = await Promise.allSettled([
       apiGetMarketCandles(asset, interval),
       apiListWorkflowPaperFills(workflowId, asset),
@@ -37,6 +43,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       apiListPaperLimitOrders(workflowId),
       apiListPaperPositionStops(workflowId, asset),
     ]);
+    if (currentQuery.current !== queryKey || id !== requestId.current) return;
     const candleResult = results[0];
     if (candleResult.status === 'fulfilled') { setData(candleResult.value); setError(candleResult.value.lastError); }
     else setError('Market data could not be refreshed. Showing the last candles received.');
@@ -44,7 +51,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     if (results[2].status === 'fulfilled') setPortfolio(results[2].value);
     if (results[3].status === 'fulfilled') setOrders(results[3].value);
     if (results[4].status === 'fulfilled') setStops(results[4].value);
-  }, [asset, interval, workflowId]);
+  }, [asset, interval, workflowId, queryKey]);
 
   useEffect(() => {
     let active = true;
@@ -54,7 +61,9 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     return () => { active = false; window.clearInterval(timer); };
   }, [refresh]);
 
+  useEffect(() => { setData(null); setPlacing(false); }, [interval]);
   useEffect(() => { if (!data?.quoteFresh) setPlacing(false); }, [data?.quoteFresh]);
+  useEffect(() => { setData(null); setFills([]); setOrders([]); setStops([]); setPendingStop(null); setPlacing(false); }, [asset, workflowId]);
   useEffect(() => { setOrderQuantity(''); setLimitPrice(''); setReduceOnly(false); setOrderMessage(null); }, [asset]);
 
   const positionLines: ChartPriceLine[] = useMemo(() => (portfolio?.positions ?? [])
@@ -144,7 +153,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
       <div className="flex flex-wrap items-center gap-3">
         <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Market
-          <select aria-label="Chart market" className="ml-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-900 focus:border-teal-500 focus:outline-none" value={asset} onChange={(event) => { setPlacing(false); onAssetChange(event.target.value); }}>
+          <select aria-label="Chart market" className="ml-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-900 focus:border-teal-500 focus:outline-none" disabled={orderPending} value={asset} onChange={(event) => { setPlacing(false); onAssetChange(event.target.value); }}>
             {SUPPORTED_ASSETS.map((symbol) => <option key={symbol} value={symbol}>{symbol}/USD</option>)}
           </select>
         </label>

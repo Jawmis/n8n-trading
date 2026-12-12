@@ -91,6 +91,9 @@ export const TriggerSheet = ({
                             ...metadeta,
                             time : Number(e.target.value)
                         }))}></Input>
+                    <div className="pt-3 text-sm font-medium">Maximum successful runs (optional)</div>
+                    <Input aria-label="Maximum successful runs" type="number" min="1" max="100" step="1" value={metadeta.maxRuns ?? ""} onChange={(event) => setMetadata((current) => ({ ...current, maxRuns: event.target.value === '' ? undefined : Number(event.target.value) }))} />
+                    <p className="text-xs text-muted-foreground">Automatically pause after this many successful runs. Leave blank to repeat until paused.</p>
                 </div>
                 }
                 {selectedTrigger === "price-trigger" && <div className="space-y-4 rounded-lg border border-border p-4">
