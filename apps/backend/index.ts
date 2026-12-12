@@ -14,7 +14,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { parsePagination } from './api-validation';
 import { workflowAccess, workflowRole, workflowSnapshot } from './workflow-access';
 import { createRateLimitMiddleware } from './rate-limit';
-import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, PaperLimitOrderModel, resetPaperPortfolio, currentPriceMaxAgeMs, PAPER_ASSETS, quoteIsFresh } from '../shared/paper-portfolio';
+import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, PaperLimitOrderModel, resetPaperPortfolio, currentPriceMaxAgeMs, PAPER_ASSETS, quoteIsFresh, submitPaperFill } from '../shared/paper-portfolio';
 import { getKrakenCandles, KRAKEN_OHLC_INTERVALS, type KrakenOhlcInterval } from '../shared/kraken-feed';
 import { cancelPaperLimitOrder, listPaperLimitOrders, placePaperLimitOrder } from '../shared/paper-limit-orders';
 
@@ -122,6 +122,20 @@ app.get("/paper/portfolio", authMiddleware, async (req, res) => {
     } catch {
         res.status(503).json({ message: "Paper portfolio is temporarily unavailable" });
     }
+});
+
+app.post("/workflow/:workflowId/paper-position/close", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const parsed = z.object({ asset: z.enum(PAPER_ASSETS), side: z.enum(["long", "short"]), quantity: z.string().min(1) }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ message: "Enter a valid position close" }); return; }
+    const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, userId: req.userId }).select("_id").lean();
+    if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+    try {
+        const quote = await MarketQuoteModel.findOne({ asset: parsed.data.asset }).lean();
+        if (!quote || !quoteIsFresh(quote)) { res.status(409).json({ message: "A fresh market quote is required to close this paper position" }); return; }
+        const result = await submitPaperFill({ userId: String(req.userId), workflowId: String(workflow._id), nodeId: `position-close:${crypto.randomUUID()}`, asset: parsed.data.asset, side: parsed.data.side === "long" ? "short" : "long", quantity: parsed.data.quantity, reduceOnly: true, quote: quote as any });
+        res.json(result.result);
+    } catch (error) { res.status(409).json({ message: error instanceof Error ? error.message : "Could not close paper position" }); }
 });
 
 app.get("/workflow/:workflowId/paper-limit-orders", authMiddleware, async (req, res) => {

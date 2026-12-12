@@ -278,6 +278,11 @@ export async function apiGetPaperPortfolio(): Promise<PaperPortfolio> {
   return res.data;
 }
 
+export async function apiClosePaperPosition(workflowId: string, body: { asset: string; side: 'long' | 'short'; quantity: string }): Promise<Record<string, unknown>> {
+  const res = await api.post<Record<string, unknown>>(`/workflow/${workflowId}/paper-position/close`, body);
+  return res.data;
+}
+
 export async function apiResetPaperPortfolio(): Promise<void> {
   await api.post('/paper/portfolio/reset', { confirm: true });
 }
