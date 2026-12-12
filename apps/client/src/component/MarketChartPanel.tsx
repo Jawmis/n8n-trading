@@ -64,7 +64,8 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     .map((order) => ({ id: `order-${order.id}`, price: Number(order.limitPrice), color: order.side === 'long' ? '#2563eb' : '#ea580c', title: `${order.status === 'filling' ? 'Filling' : 'Open'} ${order.side.toUpperCase()} limit`, dashed: order.status === 'open' })), [orders, asset]);
   const stopLines: ChartPriceLine[] = useMemo(() => stops.filter((stop) => stop.asset === asset && stop.status === 'active')
     .map((stop) => ({ id: `stop-${stop.side}`, price: Number(stop.stopPrice), color: '#dc2626', title: `${stop.side.toUpperCase()} stop`, dashed: true, draggable: canTrade })), [stops, asset, canTrade]);
-  const chartLines = useMemo(() => [...lines, ...positionLines, ...orderLines, ...stopLines], [lines, positionLines, orderLines, stopLines]);
+  const previewLines: ChartPriceLine[] = useMemo(() => pendingStop ? [{ id: 'pending-stop-preview', price: pendingStop.price, color: '#f59e0b', title: `Confirm ${pendingStop.side.toUpperCase()} stop`, dashed: true }] : [], [pendingStop]);
+  const chartLines = useMemo(() => [...lines, ...positionLines, ...orderLines, ...stopLines, ...previewLines], [lines, positionLines, orderLines, stopLines, previewLines]);
   const latest = data?.candles?.at(-1);
   const canPlace = canEdit && !!data?.quoteFresh && data.currentPrice !== null && data.candles.length > 0;
 
@@ -139,29 +140,29 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     finally { setOrderPending(false); }
   }
 
-  return <section className="flex h-full min-h-[620px] flex-col overflow-y-auto border-r bg-background" aria-label="Market chart workspace">
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
-      <div className="flex items-center gap-3">
-        <label className="text-sm font-medium">Market
-          <select aria-label="Chart market" className="ml-2 rounded border bg-background px-2 py-1" value={asset} onChange={(event) => { setPlacing(false); onAssetChange(event.target.value); }}>
+  return <section className="flex h-full min-h-[620px] flex-col overflow-y-auto border-r border-slate-200 bg-white" aria-label="Market chart workspace">
+    <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Market
+          <select aria-label="Chart market" className="ml-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-900 focus:border-teal-500 focus:outline-none" value={asset} onChange={(event) => { setPlacing(false); onAssetChange(event.target.value); }}>
             {SUPPORTED_ASSETS.map((symbol) => <option key={symbol} value={symbol}>{symbol}/USD</option>)}
           </select>
         </label>
-        <label className="text-sm">Interval
-          <select aria-label="Candle interval" className="ml-2 rounded border bg-background px-2 py-1" value={interval} onChange={(event) => setInterval(Number(event.target.value) as MarketInterval)}>
+        <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Interval
+          <select aria-label="Candle interval" className="ml-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-900 focus:border-teal-500 focus:outline-none" value={interval} onChange={(event) => setInterval(Number(event.target.value) as MarketInterval)}>
             {intervals.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </label>
       </div>
-      <div className="flex items-center gap-3 text-sm">
-        <span className="font-semibold tabular-nums">{data?.currentPrice ? `$${data.currentPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : latest ? `$${latest.close.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : '—'}</span>
-        <span className={`rounded-full px-2 py-1 text-xs ${data?.quoteFresh && !data.stale ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`}>{data?.quoteFresh && !data.stale ? 'Live quote' : 'Stale data'}</span>
+      <div className="flex items-center gap-3 text-right">
+        <div><span className="block text-lg font-semibold tabular-nums tracking-tight">{data?.currentPrice ? `$${data.currentPrice.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : latest ? `$${latest.close.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : '—'}</span><span className="text-[10px] uppercase tracking-wide text-slate-400">Last trade · USD</span></div>
+        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${data?.quoteFresh && !data.stale ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`}><span className={`h-1.5 w-1.5 rounded-full ${data?.quoteFresh && !data.stale ? 'bg-emerald-500' : 'bg-amber-500'}`} />{data?.quoteFresh && !data.stale ? 'Live' : 'Stale'}</span>
       </div>
     </div>
     {error && <p role="status" className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-900">{error} Chart-based trigger placement is paused until a fresh quote arrives.</p>}
-    <div className="flex items-center justify-between gap-3 border-b px-4 py-2">
-      <div className="text-xs text-muted-foreground">{data?.candles.length ?? 0} Kraken candles · refreshes every 5 seconds · simulated fills shown</div>
-      <button type="button" className={`rounded border px-3 py-1 text-xs ${placing ? 'border-primary bg-primary text-primary-foreground' : ''}`} disabled={!canPlace} onClick={() => setPlacing((current) => !current)}>
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
+      <div className="text-xs text-slate-500">{data?.candles.length ?? 0} candles <span className="mx-1 text-slate-300">·</span> Kraken public data <span className="mx-1 text-slate-300">·</span> 5 sec refresh</div>
+      <button type="button" className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${placing ? 'border-teal-700 bg-teal-700 text-white' : 'border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100'}`} disabled={!canPlace} onClick={() => setPlacing((current) => !current)}>
         {placing ? 'Click chart to place · Cancel' : 'Add price trigger'}
       </button>
     </div>
@@ -181,7 +182,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       {!(portfolio?.positions ?? []).some((position) => position.asset === asset) && <p className="text-xs text-muted-foreground">No open {asset}/USD position. Each demo fill appears as a marker on the chart.</p>}
       </div>
     </section>
-    <div className="relative min-h-[320px] flex-1 p-2">
+      <div className="relative min-h-[320px] flex-1 p-3">
       {data?.candles.length ? <CandleChart candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onStopDrop={(lineId, price) => {
         const side = lineId.replace(/^(position|stop)-/, '') as 'long' | 'short';
         if (side === 'long' || side === 'short') setPendingStop({ side, price: Number(price.toFixed(6)) });
