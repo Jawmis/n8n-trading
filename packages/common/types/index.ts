@@ -23,7 +23,7 @@ export const CreateWorkflowSchema = z.object({
 }).strict();
 export const UpdateWorkflowSchema = CreateWorkflowSchema.extend({ revision: z.number().int().nonnegative() });
 const TimerMetadataSchema = z.object({ time: z.number().finite().positive() }).strict();
-const PriceTriggerMetadataSchema = z.object({ asset: z.enum(SUPPORTED_ASSETS), price: z.number().finite().positive(), decimals: z.number().int().nonnegative().optional() }).strict();
+const PriceTriggerMetadataSchema = z.object({ asset: z.enum(SUPPORTED_ASSETS), price: z.number().finite().positive(), decimals: z.number().int().nonnegative().optional(), direction: z.enum(["ABOVE", "BELOW"]).optional() }).strict();
 const TradingMetadataSchema = z.object({ type: z.enum(["LONG", "SHORT"]), qty: z.number().finite().positive(), symbol: z.enum(SUPPORTED_ASSETS), leverage: z.number().finite().positive().optional(), price: z.number().finite().positive().optional(), reduceOnly: z.boolean().optional() }).strict();
 
 function validateNodeMetadata(node: z.infer<typeof NodeSchema>) {

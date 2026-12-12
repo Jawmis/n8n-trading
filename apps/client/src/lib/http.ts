@@ -37,7 +37,7 @@ export type WorkflowEdge = {
 export type Workflow = {
   revision: number;
   state: "draft" | "published";
-  published?: { revision: number };
+  published?: { revision: number; nodes?: WorkflowNode[]; edges?: WorkflowEdge[] };
   role: "owner" | "editor" | "viewer";
   members: Array<{ userId: string; role: "editor" | "viewer" }>;
   _id: string;
@@ -153,6 +153,32 @@ export async function apiExecuteWorkflow(workflowId: string): Promise<{ message:
 
 export async function apiGetWorkflow(workflowId: string): Promise<Workflow> {
   const res = await api.get<Workflow>(`/workflow/${workflowId}`);
+  return res.data;
+}
+
+export type MarketInterval = 1 | 5 | 15 | 30 | 60 | 240 | 1440 | 10080 | 21600;
+export type MarketCandle = { time: number; open: number; high: number; low: number; close: number; volume: number; count: number };
+export type MarketCandles = {
+  asset: string;
+  interval: MarketInterval;
+  candles: MarketCandle[];
+  capturedAt: string;
+  stale: boolean;
+  lastError: string | null;
+  marketStatus: string;
+  quoteCapturedAt: string | null;
+  currentPrice: number | null;
+  quoteFresh: boolean;
+  feedError: string | null;
+};
+export async function apiGetMarketCandles(asset: string, interval: MarketInterval): Promise<MarketCandles> {
+  const res = await api.get<MarketCandles>('/market/candles', { params: { asset, interval } });
+  return res.data;
+}
+
+export type WorkflowPaperFill = { _id: string; side: 'long' | 'short'; quantityAtoms: string; fillPriceMicros: string; createdAt: string; result?: Record<string, unknown> };
+export async function apiListWorkflowPaperFills(workflowId: string, asset: string): Promise<WorkflowPaperFill[]> {
+  const res = await api.get<WorkflowPaperFill[]>(`/workflow/${workflowId}/paper-events`, { params: { asset } });
   return res.data;
 }
 

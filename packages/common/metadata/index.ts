@@ -18,6 +18,7 @@ export type TradingMetadata = {
 export type PriceTriggerMetadata = {
     asset: string,
     price: number,
+    direction?: "ABOVE" | "BELOW",
     decimals : number
     
 };

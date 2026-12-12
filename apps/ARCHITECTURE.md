@@ -29,6 +29,10 @@ Order events are idempotent by execution and node. Account version checks guard 
 
 ## Operational controls and limits
 
+The workflow editor pairs a Kraken candlestick chart with the React Flow graph. The chart uses an authenticated API proxy to Kraken public OHLC, needs no exchange API key, and is subject to Kraken availability and rate limits. Kraken returns at most 720 intervals, including the current interval. The UI refreshes every five seconds, defaults to 15 minutes, and supports BTC/USD, ETH/USD, and SOL/USD. Selecting a chart asset updates all draft trade actions and price triggers. Chart clicks create or replace the workflow's single draft price trigger; direction defaults from the current fresh last-trade quote and remains editable. Chart interval changes affect display only: published trigger crossings use Kraken last-trade quotes. Workflow fill markers are filtered to the current workflow and selected asset; average-entry lines summarize account positions.
+
+Draft trigger levels and published trigger levels are displayed separately. Saving edits does not change the active published workflow; publish the saved revision to activate it.
+
 Live execution is blocked at API and executor startup and dispatch. Credentials and workflow sharing are disabled in this release. Signups require the local invitation code printed at startup. Quote freshness is bounded by `PRICE_FEED_MAX_AGE_MS`; stale data blocks order submission and crossings are reseeded after a data gap. The runner's backup uses Mongo shell Extended JSON; restore requires an explicit confirmation flag and replaces the local `trading` database.
 
 This code is not an approval for commercial or public use. Before any outside-user pilot, stop and obtain appropriate securities/commodities, broker, privacy, consumer, tax, and entity advice. Add counsel-approved geography and eligibility checks, age and state attestation, terms/risk disclosures, privacy and retention policies, account deletion, abuse controls, production secrets, monitoring, recovery testing, and a security review. The current signup path and app are intentionally restricted to local testing.

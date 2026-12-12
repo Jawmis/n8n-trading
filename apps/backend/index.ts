@@ -14,7 +14,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { parsePagination } from './api-validation';
 import { workflowAccess, workflowRole, workflowSnapshot } from './workflow-access';
 import { createRateLimitMiddleware } from './rate-limit';
-import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, resetPaperPortfolio } from '../shared/paper-portfolio';
+import { getPaperPortfolio, MarketFeedStatusModel, MarketQuoteModel, PaperAccountModel, PaperCycleArchiveModel, PaperLedgerModel, resetPaperPortfolio, currentPriceMaxAgeMs, PAPER_ASSETS, quoteIsFresh } from '../shared/paper-portfolio';
+import { getKrakenCandles, KRAKEN_OHLC_INTERVALS, type KrakenOhlcInterval } from '../shared/kraken-feed';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 const MONGO_URL = process.env.MONGO_URL;
@@ -119,6 +120,25 @@ app.get("/paper/portfolio", authMiddleware, async (req, res) => {
         res.json(await getPaperPortfolio(String(req.userId)));
     } catch {
         res.status(503).json({ message: "Paper portfolio is temporarily unavailable" });
+    }
+});
+
+app.get("/market/candles", authMiddleware, async (req, res) => {
+    const asset = z.enum(PAPER_ASSETS).safeParse(req.query.asset);
+    const interval = z.coerce.number().int().refine((value) => KRAKEN_OHLC_INTERVALS.includes(value as KrakenOhlcInterval)).safeParse(req.query.interval);
+    if (!asset.success || !interval.success) { res.status(400).json({ message: "Choose a supported asset and candle interval" }); return; }
+    try {
+        const [candles, feed, quote] = await Promise.all([
+            getKrakenCandles(asset.data, interval.data as KrakenOhlcInterval),
+            MarketFeedStatusModel.findById("kraken-spot").select("status lastSuccessAt lastError").lean(),
+            MarketQuoteModel.findOne({ asset: asset.data }).select("last capturedAt").lean(),
+        ]);
+        const quoteCapturedAt = feed?.lastSuccessAt ? new Date(feed.lastSuccessAt) : null;
+        const assetQuoteFresh = !!quote && quoteIsFresh({ capturedAt: quote.capturedAt });
+        const quoteFresh = assetQuoteFresh && !!quoteCapturedAt && Date.now() >= quoteCapturedAt.getTime() && Date.now() - quoteCapturedAt.getTime() <= currentPriceMaxAgeMs();
+        res.json({ ...candles, marketStatus: quoteFresh ? "healthy" : feed?.status ?? "connecting", quoteCapturedAt: quote?.capturedAt ?? quoteCapturedAt, currentPrice: quoteFresh ? quote?.last ?? null : null, quoteFresh, feedError: feed?.lastError ?? null });
+    } catch (error) {
+        res.status(503).json({ message: error instanceof Error ? error.message : "Could not load market candles" });
     }
 });
 
@@ -392,6 +412,22 @@ app.get("/workflow/:workflowId", authMiddleware, async (req, res) => {
     }
     const value = workflow.toObject();
     res.json({ ...value, role: workflowRole(workflow, req.userId), nodes: value.nodes.map(({ credentials: _credentials, ...node }) => node) });
+});
+
+app.get("/workflow/:workflowId/paper-events", authMiddleware, async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) { res.status(404).json({ message: "Workflow not found" }); return; }
+    const asset = z.enum(PAPER_ASSETS).safeParse(req.query.asset);
+    if (!asset.success) { res.status(400).json({ message: "Choose a supported asset" }); return; }
+    try {
+        const workflow = await WorkflowModel.findOne({ _id: req.params.workflowId, ...workflowAccess(req.userId) }).select("_id").lean();
+        if (!workflow) { res.status(404).json({ message: "Workflow not found" }); return; }
+        const events = await PaperLedgerModel.find({ userId: req.userId, workflowId: String(workflow._id), asset: asset.data, kind: "fill" })
+            .select("_id side quantityAtoms fillPriceMicros createdAt result")
+            .sort({ createdAt: -1, _id: -1 }).limit(200).lean();
+        res.json(events);
+    } catch {
+        res.status(503).json({ message: "Workflow paper fills are temporarily unavailable" });
+    }
 });
 
 app.post("/workflow/:workflowId/publish", authMiddleware, async (req, res) => {

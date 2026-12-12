@@ -18,8 +18,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select"
-import { useState } from "react";
-import { SUPPORTED_ASSETS } from "common/types";
+import { useEffect, useState } from "react";
 import type { PriceTriggerMetadata, TimerNodeMetadata } from "common/types";
 import { validateEditorNode } from "@/lib/editor-validation";
 
@@ -39,18 +38,24 @@ export const TriggerSheet = ({
     onClose,
     initialKind,
     initialMetadata,
+    selectedAsset,
 }: {
     onSelect: (kind: NodeKind, metadata: NodeMetadata) => void,
     onClose?: () => void,
     initialKind?: NodeKind,
     initialMetadata?: Partial<PriceTriggerMetadata & TimerNodeMetadata>,
+    selectedAsset?: PriceTriggerMetadata['asset'],
 }
 ) => {
+    const activeAsset = selectedAsset ?? 'BTC';
     const [metadeta, setMetadata] = useState<Partial<PriceTriggerMetadata & TimerNodeMetadata>>(initialMetadata ?? {
         time: 3600
     });
     const [selectedTrigger, setSelectedTrigger] = useState(initialKind ?? SUPPORTED_TRIGGERS[0].id);
     const [validationError, setValidationError] = useState<string | null>(null);
+    useEffect(() => {
+        if (selectedTrigger === 'price-trigger') setMetadata((current) => ({ ...current, asset: activeAsset }));
+    }, [activeAsset, selectedTrigger]);
     return <Sheet open={true} onOpenChange={(open) => { if (!open) onClose?.(); }}>
 
         <SheetContent className="sm:max-w-md">
@@ -93,22 +98,14 @@ export const TriggerSheet = ({
                         }))}></Input>
                     </div>
                     <div className="space-y-2">
-                        <div className="text-sm font-medium">Asset</div>
-                        <Select value={metadeta.asset} onValueChange={(value) => setMetadata((metadeta) => ({
-                            ...metadeta,
-                            asset: value
-                        }))}>
-                            <SelectTrigger className="w-full">
-                                <SelectValue placeholder="Select an asset." />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectGroup>
-                                    {SUPPORTED_ASSETS.map((id) => <>
-                                        <SelectItem key={id} value={id}>{id}</SelectItem>
-
-                                    </>)}
-                                </SelectGroup>
-                            </SelectContent>
+                        <div className="text-sm font-medium">Market</div>
+                        <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm">{activeAsset} <span className="text-xs text-muted-foreground">Follows chart selection</span></div>
+                    </div>
+                    <div className="space-y-2">
+                        <div className="text-sm font-medium">Crossing direction</div>
+                        <Select value={metadeta.direction ?? 'ABOVE'} onValueChange={(value) => setMetadata((current) => ({ ...current, direction: value as PriceTriggerMetadata['direction'] }))}>
+                            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                            <SelectContent><SelectGroup><SelectItem value="ABOVE">Cross above</SelectItem><SelectItem value="BELOW">Cross below</SelectItem></SelectGroup></SelectContent>
                         </Select>
                     </div>
                 </div>}
@@ -120,7 +117,7 @@ export const TriggerSheet = ({
                     if (error) return;
                     onSelect(
                         selectedTrigger as NodeKind,
-                        metadeta as NodeMetadata
+                        { ...metadeta, asset: activeAsset, direction: metadeta.direction ?? 'ABOVE' } as NodeMetadata
                     )
                 }} type="submit" className="w-full">{initialKind ? "Update Trigger" : "Create Trigger"}</Button>
                 {validationError && <p role="alert" className="text-sm text-red-600">{validationError}</p>}

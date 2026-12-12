@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   ReactFlow,
@@ -19,7 +19,10 @@ import { PriceTrigger } from '@/nodes/triggers/PriceTrigger';
 import { Lighter } from '@/nodes/actions/Lighter';
 import type { NodeKind, NodeMetadata } from '@/component/CreateWorkflow';
 import { validateWorkflowGraph } from 'common/types';
+import { SUPPORTED_ASSETS } from 'common/types';
 import { editorNodeToWorkflowNode, workflowNodeToEditorNode, type EditorWorkflowNode } from '@/lib/workflow-dto';
+import { MarketChartPanel } from '@/component/MarketChartPanel';
+import type { ChartPriceLine } from '@/component/CandleChart';
 
 const nodeTypes = {
   timer: Timer,
@@ -46,6 +49,7 @@ export default function WorkflowDetail() {
   const [actionPosition, setActionPosition] = useState<{ x: number; y: number } | null>(null);
   const [savedName, setSavedName] = useState('');
   const [savedGraph, setSavedGraph] = useState('');
+  const [selectedAsset, setSelectedAsset] = useState<string>('BTC');
   const canEdit = workflow?.role !== 'viewer';
   const isOwner = workflow?.role === 'owner';
   const graphJson = JSON.stringify({ nodes: nodes.map(editorNodeToWorkflowNode), edges: edges.map(({ id, source, target }) => ({ id, source, target })) });
@@ -68,6 +72,10 @@ export default function WorkflowDetail() {
       setSavedName(wf.name);
       const editorNodes = wf.nodes.map(workflowNodeToEditorNode);
       setNodes(editorNodes);
+      const initialAsset = editorNodes.find((node) => node.data.kind === 'trigger' && node.type === 'price-trigger')?.data.metadata as { asset?: string } | undefined
+        ?? editorNodes.find((node) => node.data.kind === 'action')?.data.metadata as { symbol?: string } | undefined;
+      if (initialAsset && 'asset' in initialAsset && initialAsset.asset && SUPPORTED_ASSETS.includes(initialAsset.asset as typeof SUPPORTED_ASSETS[number])) setSelectedAsset(initialAsset.asset);
+      else if (initialAsset && 'symbol' in initialAsset && initialAsset.symbol && SUPPORTED_ASSETS.includes(initialAsset.symbol as typeof SUPPORTED_ASSETS[number])) setSelectedAsset(initialAsset.symbol);
       setEdges(wf.edges);
       setSavedGraph(JSON.stringify({ nodes: editorNodes.map(editorNodeToWorkflowNode), edges: wf.edges.map(({ id, source, target }) => ({ id, source, target })) }));
       if (wf.nodes.length === 0) setShowTriggerSheet(true);
@@ -113,6 +121,42 @@ export default function WorkflowDetail() {
     setConnectionSource(null);
     setActionPosition(null);
     setShowActionSheet(false);
+  }
+
+  function changeChartAsset(asset: string) {
+    if (!SUPPORTED_ASSETS.includes(asset as typeof SUPPORTED_ASSETS[number])) return;
+    setSelectedAsset(asset);
+    setNodes((current) => current.map((node) => {
+      if (node.data.kind === 'action') return { ...node, data: { ...node.data, metadata: { ...(node.data.metadata as object), symbol: asset } } };
+      if (node.type === 'price-trigger') return { ...node, data: { ...node.data, metadata: { ...(node.data.metadata as object), asset } } };
+      return node;
+    }));
+  }
+
+  const chartLines = useMemo<ChartPriceLine[]>(() => {
+    const draft = nodes.find((node) => node.type === 'price-trigger');
+    const draftMetadata = draft?.data.metadata as { asset?: string; price?: number; direction?: 'ABOVE' | 'BELOW' } | undefined;
+    const published = workflow?.published?.nodes?.find((node) => node.type === 'price-trigger');
+    const publishedMetadata = published?.data.metadata as { asset?: string; price?: number; direction?: 'ABOVE' | 'BELOW' } | undefined;
+    const result: ChartPriceLine[] = [];
+    if (publishedMetadata?.asset === selectedAsset && publishedMetadata.price) result.push({ id: 'published-trigger', price: publishedMetadata.price, color: '#64748b', title: workflow?.enabled ? 'Published trigger' : 'Saved published trigger' });
+    if (draftMetadata?.asset === selectedAsset && draftMetadata.price) {
+      const same = publishedMetadata?.asset === draftMetadata.asset && publishedMetadata.price === draftMetadata.price;
+      if (same && result.length) result[0] = { ...result[0], title: 'Published + draft trigger' };
+      else result.push({ id: 'draft-trigger', price: draftMetadata.price, color: '#7c3aed', title: `Draft cross ${draftMetadata.direction ?? 'ABOVE'}`, dashed: dirty });
+    }
+    return result;
+  }, [nodes, workflow, selectedAsset, dirty]);
+
+  function placeChartTrigger(price: number, currentPrice: number) {
+    const existing = nodes.find((node) => node.data.kind === 'trigger');
+    const metadata = { asset: selectedAsset, price: Number(price.toPrecision(10)), direction: price >= currentPrice ? 'ABOVE' : 'BELOW', decimals: 8 } as NodeMetadata;
+    if (existing) {
+      setNodes((current) => current.map((node) => node.id === existing.id ? { ...node, data: { ...node.data, metadata } } : node));
+    } else {
+      setNodes((current) => [{ id: crypto.randomUUID(), nodeId: 'price-trigger', type: 'price-trigger', position: { x: 120, y: 100 }, data: { kind: 'trigger', metadata } }, ...current]);
+    }
+    setRunMessage(`Draft price trigger placed at $${price.toLocaleString(undefined, { maximumFractionDigits: 2 })} crossing ${price >= currentPrice ? 'above' : 'below'}. Save and publish to activate it.`);
   }
 
   const onNodesChange = useCallback(
@@ -208,8 +252,8 @@ export default function WorkflowDetail() {
 
   return (
     <div className="h-screen flex flex-col">
-      {showTriggerSheet && <TriggerSheet onClose={() => { setShowTriggerSheet(false); setEditingNodeId(null); }} initialKind={nodes.find((node) => node.id === editingNodeId)?.type as NodeKind | undefined} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} onSelect={addTrigger} />}
-      {showActionSheet && <ActionSheet onClose={() => { setShowActionSheet(false); setEditingNodeId(null); }} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').TradingMetadata & import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} onSelect={addAction} />}
+      {showTriggerSheet && <TriggerSheet onClose={() => { setShowTriggerSheet(false); setEditingNodeId(null); }} initialKind={nodes.find((node) => node.id === editingNodeId)?.type as NodeKind | undefined} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} selectedAsset={selectedAsset} onSelect={addTrigger} />}
+      {showActionSheet && <ActionSheet onClose={() => { setShowActionSheet(false); setEditingNodeId(null); }} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').TradingMetadata & import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} selectedAsset={selectedAsset as import('common/types').TradingMetadata['symbol']} onSelect={addAction} />}
       <div className="flex items-center justify-between p-4 border-b">
         <input
           aria-label="Workflow name"
@@ -280,10 +324,11 @@ export default function WorkflowDetail() {
       </div>
       {runMessage && <p className="px-4 py-2 text-sm text-muted-foreground">{runMessage}</p>}
       {saveError && <p role="alert" className="px-4 py-2 text-sm text-red-600">{saveError} <button className="underline" onClick={() => { if (window.confirm('Discard local changes and reload?')) window.location.reload(); }}>Reload saved workflow</button></p>}
-      <div className="flex-1 relative">
-        <div className="absolute left-4 top-4 z-10 rounded-md border bg-background px-3 py-2 text-xs text-muted-foreground shadow-sm">
-          Drag from a node handle to add the next task
-        </div>
+      {workflow.published?.nodes?.some((node) => node.type === 'price-trigger' && (node.data.metadata as { asset?: string }).asset !== selectedAsset) && workflow.enabled && <p className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-900">The published workflow still monitors {(workflow.published.nodes.find((node) => node.type === 'price-trigger')?.data.metadata as { asset?: string }).asset}; chart edits take effect after saving and publishing.</p>}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(380px,1fr)]">
+        <MarketChartPanel workflowId={workflowId ?? ''} asset={selectedAsset} onAssetChange={changeChartAsset} lines={chartLines} canEdit={canEdit} onPlaceTrigger={placeChartTrigger} />
+        <div className="relative min-h-[460px]">
+        <div className="absolute left-4 top-4 z-10 rounded-md border bg-background px-3 py-2 text-xs text-muted-foreground shadow-sm">Workflow graph · drag a node handle to connect tasks</div>
         <ReactFlow
           nodeTypes={nodeTypes}
           nodesDraggable={canEdit}
@@ -308,6 +353,7 @@ export default function WorkflowDetail() {
           <Background />
           <Controls />
         </ReactFlow>
+        </div>
       </div>
     </div>
   );

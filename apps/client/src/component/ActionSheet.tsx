@@ -18,8 +18,7 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select"
-import { useState } from "react";
-import { SUPPORTED_ASSETS } from "common/types";
+import { useEffect, useState } from "react";
 import type { PriceTriggerMetadata, TimerNodeMetadata, TradingMetadata } from "common/types";
 import { validateEditorNode } from "@/lib/editor-validation";
 
@@ -37,15 +36,19 @@ export const ActionSheet = ({
     onSelect,
     onClose,
     initialMetadata,
+    selectedAsset,
 }: {
     onSelect: (kind: NodeKind, metadata: NodeMetadata, credentialId?: string) => void,
     onClose?: () => void,
     initialMetadata?: Partial<TradingMetadata & PriceTriggerMetadata & TimerNodeMetadata>,
+    selectedAsset?: TradingMetadata['symbol'],
 }
 ) => {
+    const activeAsset = selectedAsset ?? 'BTC';
     const [metadeta, setMetadata] = useState<Partial<TradingMetadata & PriceTriggerMetadata & TimerNodeMetadata>>(initialMetadata ?? {});
     const [selectedAction, setSelectedAction] = useState(SUPPORTED_ACTIONS[0].id);
     const [validationError, setValidationError] = useState<string | null>(null);
+    useEffect(() => setMetadata((current) => ({ ...current, symbol: activeAsset })), [activeAsset]);
     return <Sheet open={true} onOpenChange={(open) => {
         if (!open) onClose?.();
     }}>
@@ -97,24 +100,8 @@ export const ActionSheet = ({
                     </div>
                     
                     <div className="space-y-2">
-                        <div className="text-sm font-medium">Symbol</div>
-                        <Select value={metadeta?.symbol} onValueChange={(value) => setMetadata((metadeta) => ({
-                                    ...metadeta,
-                                    symbol: value
-                        }))}>
-                            <SelectTrigger className="w-full">
-                                <SelectValue placeholder="Select an asset(symbol)." />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectGroup>
-                                    {SUPPORTED_ASSETS.map(asset => <SelectItem key={asset} value={asset}>{asset}
-                                    </SelectItem>)
-                                    }
-
-                                 
-                                </SelectGroup>
-                            </SelectContent>
-                        </Select>
+                        <div className="text-sm font-medium">Market</div>
+                        <div className="rounded-md border bg-muted/30 px-3 py-2 text-sm">{activeAsset} <span className="text-xs text-muted-foreground">Follows chart selection</span></div>
                     </div>
 
                     <div className="space-y-2">
@@ -143,7 +130,7 @@ export const ActionSheet = ({
                             if (error) return;
                             onSelect(
                         selectedAction as NodeKind,
-                        metadeta as NodeMetadata,
+                        { ...metadeta, symbol: activeAsset } as NodeMetadata,
                     )
                         }} type="submit" className="w-full">{initialMetadata ? "Update Action" : "Create Action"}</Button>
                     {validationError && <p role="alert" className="text-sm text-red-600">{validationError}</p>}

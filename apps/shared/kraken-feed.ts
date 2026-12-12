@@ -13,9 +13,63 @@ import {
 
 const REFRESH_INTERVAL_MS = 5_000;
 const TICKER_URL = "https://api.kraken.com/0/public/Ticker";
+const OHLC_URL = "https://api.kraken.com/0/public/OHLC";
 const pairs: Record<PaperAsset, string> = { BTC: "XBTUSD", ETH: "ETHUSD", SOL: "SOLUSD" };
+const OHLC_PAIR: Record<PaperAsset, string> = { BTC: "BTC/USD", ETH: "ETH/USD", SOL: "SOL/USD" };
+export const KRAKEN_OHLC_INTERVALS = [1, 5, 15, 30, 60, 240, 1440, 10080, 21600] as const;
+export type KrakenOhlcInterval = typeof KRAKEN_OHLC_INTERVALS[number];
+export type KrakenCandle = { time: number; open: number; high: number; low: number; close: number; volume: number; count: number };
+export type KrakenCandlesResult = { asset: PaperAsset; interval: KrakenOhlcInterval; candles: KrakenCandle[]; capturedAt: Date; stale: boolean; lastError: string | null };
 type KrakenTicker = { a?: unknown[]; b?: unknown[]; c?: unknown[] };
 type KrakenTickerResponse = { error?: unknown; result?: Record<string, KrakenTicker> };
+type KrakenOhlcResponse = { error?: unknown; result?: Record<string, unknown> };
+const candleCache = new Map<string, { value: KrakenCandlesResult; expiresAt: number }>();
+
+function candleNumber(value: unknown, field: string) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) throw new Error(`Kraken returned an invalid candle ${field}`);
+  return number;
+}
+
+export async function getKrakenCandles(asset: PaperAsset, interval: KrakenOhlcInterval): Promise<KrakenCandlesResult> {
+  const cacheKey = `${asset}:${interval}`;
+  const cached = candleCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const params = new URLSearchParams({ pair: OHLC_PAIR[asset], interval: String(interval), assetVersion: "1" });
+  try {
+    const response = await fetch(`${OHLC_URL}?${params}`, { signal: AbortSignal.timeout(8_000), headers: { accept: "application/json" } });
+    if (!response.ok) throw new Error(`Kraken OHLC data returned HTTP ${response.status}`);
+    const payload = await response.json() as KrakenOhlcResponse;
+    if (Array.isArray(payload.error) && payload.error.length > 0) throw new Error("Kraken returned a market data error");
+    if (!payload.result || typeof payload.result !== "object") throw new Error("Kraken returned an invalid OHLC response");
+    const key = Object.keys(payload.result).find((name) => name !== "last");
+    const rows = key ? payload.result[key] : undefined;
+    if (!Array.isArray(rows)) throw new Error(`Kraken returned no OHLC candles for ${asset}/USD`);
+    const candles = (rows as unknown[][]).map((row) => {
+      if (row.length < 8) throw new Error("Kraken returned an incomplete OHLC candle");
+      const candle: KrakenCandle = {
+        time: candleNumber(row[0], "time"),
+        open: candleNumber(row[1], "open"),
+        high: candleNumber(row[2], "high"),
+        low: candleNumber(row[3], "low"),
+        close: candleNumber(row[4], "close"),
+        volume: candleNumber(row[6], "volume"),
+        count: candleNumber(row[7], "trade count"),
+      };
+      if (candle.time <= 0 || candle.open <= 0 || candle.high <= 0 || candle.low <= 0 || candle.close <= 0 || candle.volume < 0 || candle.count < 0) {
+        throw new Error("Kraken returned an out-of-range OHLC candle");
+      }
+      return candle;
+    });
+    if (candles.length === 0) throw new Error(`Kraken returned no OHLC candles for ${asset}/USD`);
+    const value: KrakenCandlesResult = { asset, interval, candles, capturedAt: new Date(), stale: false, lastError: null };
+    candleCache.set(cacheKey, { value, expiresAt: Date.now() + 3_500 });
+    return value;
+  } catch (error) {
+    if (cached) return { ...cached.value, stale: true, lastError: error instanceof Error ? error.message.slice(0, 240) : "Market data request failed" };
+    throw error;
+  }
+}
 
 function assetForPairKey(key: string): PaperAsset | undefined {
   const normalized = key.toUpperCase().replace(/[^A-Z]/g, "").replace(/^X(?=XBT|ETH|SOL)/, "").replace(/Z?USD$/, "USD").replaceAll("XBT", "BTC");

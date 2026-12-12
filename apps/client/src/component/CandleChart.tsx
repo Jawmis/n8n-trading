@@ -1,0 +1,151 @@
+import { useEffect, useRef } from 'react';
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  createChart,
+  createSeriesMarkers,
+  HistogramSeries,
+  LineStyle,
+  type CandlestickData,
+  type HistogramData,
+  type SeriesMarker,
+  type UTCTimestamp,
+} from 'lightweight-charts';
+import type { MarketCandle, MarketInterval, WorkflowPaperFill } from '@/lib/http';
+
+export type ChartPriceLine = { id: string; price: number; color: string; title: string; dashed?: boolean };
+
+type CandleChartProps = {
+  candles: MarketCandle[];
+  interval: MarketInterval;
+  lines: ChartPriceLine[];
+  fills: WorkflowPaperFill[];
+  placingTrigger: boolean;
+  onPlaceTrigger: (price: number) => void;
+};
+
+export function CandleChart({ candles, interval, lines, fills, placingTrigger, onPlaceTrigger }: CandleChartProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<ReturnType<typeof createChart> | null>(null);
+  const candleSeriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addSeries']> | null>(null);
+  const volumeSeriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addSeries']> | null>(null);
+  const placeTriggerRef = useRef(onPlaceTrigger);
+  const placingTriggerRef = useRef(placingTrigger);
+  const intervalSeconds = interval * 60;
+
+  useEffect(() => { placeTriggerRef.current = onPlaceTrigger; }, [onPlaceTrigger]);
+  useEffect(() => { placingTriggerRef.current = placingTrigger; }, [placingTrigger]);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const chart = createChart(host, {
+      autoSize: true,
+      layout: { background: { type: ColorType.Solid, color: '#ffffff' }, textColor: '#64748b', attributionLogo: true },
+      grid: { vertLines: { color: '#f1f5f9' }, horzLines: { color: '#f1f5f9' } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#94a3b8', style: LineStyle.Dashed }, horzLine: { color: '#94a3b8', style: LineStyle.Dashed } },
+      rightPriceScale: { borderColor: '#e2e8f0', scaleMargins: { top: 0.08, bottom: 0.06 } },
+      timeScale: { borderColor: '#e2e8f0', timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      handleScroll: true,
+      handleScale: true,
+    });
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: '#0f9f83', downColor: '#e45c69', borderVisible: false,
+      wickUpColor: '#0f9f83', wickDownColor: '#e45c69', lastValueVisible: true,
+    });
+    chart.addPane();
+    chart.panes()[1]?.setHeight(76);
+    const volumeSeries = chart.addSeries(HistogramSeries, {
+      priceScaleId: 'volume', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
+    }, 1);
+    chart.priceScale('volume', 1).applyOptions({ visible: false, scaleMargins: { top: 0.08, bottom: 0 } });
+
+    chart.subscribeClick((event) => {
+      if (!event.point || event.paneIndex !== 0 || !placingTriggerRef.current) return;
+      const price = candleSeries.coordinateToPrice(event.point.y);
+      if (price !== null && Number.isFinite(price) && price > 0) placeTriggerRef.current(price);
+    });
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
+    return () => {
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
+    if (!candleSeries || !volumeSeries || candles.length === 0) return;
+    const candleData: CandlestickData<UTCTimestamp>[] = candles.map((candle) => ({
+      time: Math.floor(candle.time) as UTCTimestamp,
+      open: candle.open,
+      high: candle.high,
+      low: candle.low,
+      close: candle.close,
+    }));
+    const volumeData: HistogramData<UTCTimestamp>[] = candles.map((candle) => ({
+      time: Math.floor(candle.time) as UTCTimestamp,
+      value: candle.volume,
+      color: candle.close >= candle.open ? 'rgba(15,159,131,0.42)' : 'rgba(228,92,105,0.42)',
+    }));
+    candleSeries.setData(candleData);
+    volumeSeries.setData(volumeData);
+  }, [candles]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries || candles.length === 0) return;
+    chart.timeScale().fitContent();
+  }, [interval, candles.length]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries) return;
+    const prices: ReturnType<typeof candleSeries.createPriceLine>[] = [];
+    for (const line of lines) {
+      if (!Number.isFinite(line.price) || line.price <= 0) continue;
+      prices.push(candleSeries.createPriceLine({
+        price: line.price,
+        color: line.color,
+        lineWidth: 2,
+        lineStyle: line.dashed ? LineStyle.Dashed : LineStyle.Solid,
+        axisLabelVisible: true,
+        title: line.title,
+      }));
+    }
+    return () => prices.forEach((priceLine) => candleSeries.removePriceLine(priceLine));
+  }, [lines, candles.length]);
+
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) return;
+    const candleTimes = new Set(candles.map((candle) => Math.floor(candle.time)));
+    const markers: SeriesMarker<UTCTimestamp>[] = fills.flatMap((fill) => {
+      const createdAt = new Date(fill.createdAt).getTime();
+      if (!Number.isFinite(createdAt)) return [];
+      const time = Math.floor(Math.floor(createdAt / 1000 / intervalSeconds) * intervalSeconds);
+      if (!candleTimes.has(time)) return [];
+      const result = fill.result ?? {};
+      const closing = result.effect === 'reduce-only';
+      const side = fill.side;
+      return [{
+        time: time as UTCTimestamp,
+        position: (side === 'long' ? 'belowBar' : 'aboveBar') as 'belowBar' | 'aboveBar',
+        shape: (side === 'long' ? 'arrowUp' : 'arrowDown') as 'arrowUp' | 'arrowDown',
+        color: side === 'long' ? '#0f9f83' : '#e45c69',
+        text: `${closing ? 'CLOSE ' : ''}${side.toUpperCase()}`,
+      }];
+    }).sort((left, right) => Number(left.time) - Number(right.time));
+    const markerPlugin = createSeriesMarkers(candleSeries, markers);
+    return () => markerPlugin.setMarkers([]);
+  }, [candles, fills, intervalSeconds]);
+
+  return <div className={`h-full min-h-[280px] w-full ${placingTrigger ? 'cursor-crosshair' : ''}`} ref={hostRef} aria-label="Kraken market candlestick chart" />;
+}
