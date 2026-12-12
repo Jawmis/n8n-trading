@@ -146,8 +146,8 @@ export async function apiDeleteWorkflow(workflowId: string): Promise<void> {
   await api.delete(`/workflow/${workflowId}`);
 }
 
-export async function apiExecuteWorkflow(workflowId: string): Promise<{ message: string }> {
-  const res = await api.post<{ message: string }>(`/workflow/${workflowId}/execute`);
+export async function apiExecuteWorkflow(workflowId: string): Promise<{ id: string; message: string }> {
+  const res = await api.post<{ id: string; message: string }>(`/workflow/${workflowId}/execute`);
   return res.data;
 }
 

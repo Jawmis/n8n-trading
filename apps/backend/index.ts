@@ -363,7 +363,7 @@ app.post("/workflow/:workflowId/execute", authMiddleware, async (req, res) => {
             res.status(400).json({ message: graph.message });
             return;
         }
-        await ExecutionModel.create({
+        const execution = await ExecutionModel.create({
             workflowId: workflow._id,
             kind: "manual",
             status: "pending",
@@ -373,7 +373,7 @@ app.post("/workflow/:workflowId/execute", authMiddleware, async (req, res) => {
             workflowRevision: stored.revision,
         });
         await recordWorkflowAudit(req.userId, workflow._id, "execution.queued", { kind: "manual" });
-        res.json({ message: "Workflow queued for execution" });
+        res.json({ id: execution._id.toString(), message: "Workflow queued for execution" });
     } catch (error) {
         if ((error as { code?: number })?.code === 11000) {
             res.status(409).json({ message: "Workflow already has an active execution" });

@@ -11,7 +11,7 @@ import {
   type NodeChange,
   type EdgeChange,
 } from '@xyflow/react';
-import { apiDeleteWorkflow, apiDuplicateWorkflow, apiExecuteWorkflow, apiGetWorkflow, apiUpdateWorkflow, apiPublishWorkflow, apiSetWorkflowEnabled, apiError, type Workflow } from '@/lib/http';
+import { apiCancelExecution, apiDeleteWorkflow, apiDuplicateWorkflow, apiExecuteWorkflow, apiGetWorkflow, apiListExecutions, apiUpdateWorkflow, apiPublishWorkflow, apiSetWorkflowEnabled, apiError, type Workflow, type WorkflowExecution } from '@/lib/http';
 import { TriggerSheet } from '@/component/TriggerSheet';
 import { ActionSheet } from '@/component/ActionSheet';
 import { Timer } from '@/nodes/triggers/Timer';
@@ -39,6 +39,8 @@ export default function WorkflowDetail() {
   const [edges, setEdges] = useState<Edge[]>([]);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const [recentExecutions, setRecentExecutions] = useState<WorkflowExecution[]>([]);
+  const [cancellingExecutionId, setCancellingExecutionId] = useState<string | null>(null);
   const [runMessage, setRunMessage] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -82,6 +84,18 @@ export default function WorkflowDetail() {
     }).catch(() => { if (active) setLoadError('Could not load this workflow. Please try again.'); });
     return () => { active = false; };
   }, [workflowId]);
+
+  const refreshExecutions = useCallback(async () => {
+    if (!workflowId) return;
+    const page = await apiListExecutions(workflowId, 1, 5);
+    setRecentExecutions(page.items);
+  }, [workflowId]);
+
+  useEffect(() => {
+    void refreshExecutions().catch(() => undefined);
+    const timer = window.setInterval(() => { void refreshExecutions().catch(() => undefined); }, 5000);
+    return () => window.clearInterval(timer);
+  }, [refreshExecutions]);
 
   function openActionSheet(source: string | null = null, position: { x: number; y: number } | null = null) {
     if (!canEdit) return;
@@ -158,7 +172,7 @@ export default function WorkflowDetail() {
     const existing = nodes.find((node) => node.data.kind === 'trigger');
     const metadata = { asset: selectedAsset, price: Number(price.toPrecision(10)), direction: price >= currentPrice ? 'ABOVE' : 'BELOW', decimals: 8 } as NodeMetadata;
     if (existing) {
-      setNodes((current) => current.map((node) => node.id === existing.id ? { ...node, data: { ...node.data, metadata } } : node));
+      setNodes((current) => current.map((node) => node.id === existing.id ? { ...node, type: 'price-trigger', nodeId: 'price-trigger', data: { kind: 'trigger', metadata } } : node));
     } else {
       setNodes((current) => [{ id: crypto.randomUUID(), nodeId: 'price-trigger', type: 'price-trigger', position: { x: 120, y: 100 }, data: { kind: 'trigger', metadata } }, ...current]);
     }
@@ -228,11 +242,27 @@ export default function WorkflowDetail() {
     setRunMessage(null);
     try {
       const result = await apiExecuteWorkflow(workflowId);
-      setRunMessage(result.message);
+      setRunMessage(`${result.message}. Execution ${result.id} is being tracked below.`);
+      await refreshExecutions().catch(() => undefined);
     } catch (error) {
       setRunMessage(apiError(error, 'Could not queue workflow'));
     } finally {
       setRunning(false);
+    }
+  }
+
+  async function cancelExecution(execution: WorkflowExecution) {
+    const id = execution._id ?? execution.id;
+    if (!id || !window.confirm('Stop the remaining actions in this paper execution? A committed fill cannot be reversed.')) return;
+    setCancellingExecutionId(id);
+    try {
+      await apiCancelExecution(id);
+      setRunMessage('Cancellation requested. The status below will update as the executor stops.');
+      await refreshExecutions().catch(() => undefined);
+    } catch (error) {
+      setRunMessage(apiError(error, 'Could not cancel this execution. It may already be complete.'));
+    } finally {
+      setCancellingExecutionId(null);
     }
   }
 
@@ -334,6 +364,22 @@ export default function WorkflowDetail() {
       </div>
       {runMessage && <p className="px-4 py-2 text-sm text-muted-foreground">{runMessage}</p>}
       {saveError && <p role="alert" className="px-4 py-2 text-sm text-red-600">{saveError} <button className="underline" onClick={() => { if (window.confirm('Discard local changes and reload?')) window.location.reload(); }}>Reload saved workflow</button></p>}
+      <section aria-label="Paper execution activity" className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs">
+        <span className="font-semibold">Paper executions</span>
+        {recentExecutions.length === 0 && <span className="text-muted-foreground">No executions yet</span>}
+        {recentExecutions.map((execution) => {
+          const id = execution._id ?? execution.id;
+          const fill = execution.results?.find((result) => result.status === 'success' && result.result && typeof result.result === 'object')?.result as { mode?: string; fillPrice?: string; asset?: string; side?: string } | undefined;
+          const cancellable = execution.status === 'pending' || (execution.status === 'running' && !execution.cancelRequestedAt);
+          return <span key={id} className="inline-flex items-center gap-2 rounded border px-2 py-1">
+            <span className="font-medium">{execution.status === 'success' && fill?.mode === 'paper' ? 'Filled' : execution.status ?? 'Unknown'}</span>
+            {fill?.mode === 'paper' && <span>{fill.side?.toUpperCase()} {fill.asset} at ${fill.fillPrice}</span>}
+            {execution.cancelRequestedAt && <span>cancel requested</span>}
+            {isOwner && cancellable && id && <button type="button" className="underline disabled:opacity-50" disabled={cancellingExecutionId === id} onClick={() => void cancelExecution(execution)}>{cancellingExecutionId === id ? 'Canceling…' : 'Cancel'}</button>}
+          </span>;
+        })}
+        <Link className="underline" to={`/workflow/${workflowId}/executions`}>All activity</Link>
+      </section>
       {workflow.published?.nodes?.some((node) => node.type === 'price-trigger' && (node.data.metadata as { asset?: string }).asset !== selectedAsset) && workflow.enabled && <p className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-900">The published workflow still monitors {(workflow.published.nodes.find((node) => node.type === 'price-trigger')?.data.metadata as { asset?: string }).asset}; chart edits take effect after saving and publishing.</p>}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(380px,1fr)]">
         <MarketChartPanel workflowId={workflowId ?? ''} asset={selectedAsset} onAssetChange={changeChartAsset} lines={chartLines} canEdit={canEdit} onPlaceTrigger={placeChartTrigger} />
