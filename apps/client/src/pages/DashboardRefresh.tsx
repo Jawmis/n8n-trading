@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import '../App.css';
 import { Link, useNavigate } from 'react-router-dom';
 import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Bell, Boxes, CircleHelp, Clock3, Command, LayoutDashboard, LogOut, Plus, Search, Settings2, ShieldCheck, WalletCards, Workflow as WorkflowIcon, Zap } from 'lucide-react';
 import { apiCreateWorkflow, apiGetPaperPortfolio, apiListWorkflows, apiPublishWorkflow, apiSignout, apiTradingStatus, type PaperPortfolio, type TradingStatus, type Workflow } from '@/lib/http';
