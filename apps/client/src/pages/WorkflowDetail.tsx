@@ -93,7 +93,16 @@ export default function WorkflowDetail() {
 
   useEffect(() => {
     void refreshExecutions().catch(() => undefined);
-    const timer = window.setInterval(() => { void refreshExecutions().catch(() => undefined); }, 5000);
+    const refreshStatus = async () => {
+      if (!workflowId) return;
+      try {
+        const latest = await apiGetWorkflow(workflowId);
+        setWorkflow((current) => current && (current.enabled !== latest.enabled || current.revision !== latest.revision || current.state !== latest.state)
+          ? { ...current, enabled: latest.enabled, revision: latest.revision, state: latest.state, published: latest.published }
+          : current);
+      } catch { /* keep the current editor state while temporarily offline */ }
+    };
+    const timer = window.setInterval(() => { void refreshExecutions().catch(() => undefined); void refreshStatus(); }, 5000);
     return () => window.clearInterval(timer);
   }, [refreshExecutions]);
 
