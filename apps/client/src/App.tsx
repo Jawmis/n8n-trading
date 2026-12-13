@@ -12,7 +12,7 @@ import PaperPortfolioPage from '@/pages/PaperPortfolio';
 import { getAuthToken } from '@/lib/http';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  return getAuthToken() ? <><RecoveryStatus /><EntrySafetyControl />{children}</> : <Navigate to="/auth" replace />;
+  return getAuthToken() ? <div className="authenticated-shell"><RecoveryStatus /><EntrySafetyControl />{children}</div> : <Navigate to="/auth" replace />;
 }
 
 export default function App() {

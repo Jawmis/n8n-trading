@@ -27,6 +27,10 @@ Synthetic short opening notional is reserved as its loss budget. On fresh quote 
 
 Order events are idempotent by execution and node. Account version checks guard concurrent account changes. Portfolio reset archives the ending cycle, records a reset ledger event, and creates a fresh cycle. The UI includes recent ledger events and archived cycle summaries.
 
+## Workflow workspace presentation
+
+The workflow view uses a compact header for save/run/activity, a separate saved/published state strip, and a market/canvas split. Editing tools sit in the strategy canvas toolbar; duplicate/delete live in the overflow menu. Repeated failures are grouped into a linked execution summary. Positions, asset-specific orders, and the limit ticket sit in keyboard-accessible tabs below the chart. This keeps candles prominent while preserving position closing, stops, order cancellation, and buying-power context. Chart and canvas stack on narrower screens; the desktop workspace accounts for safety/recovery banners in its viewport height. Canvas nodes distinguish triggers from entry/exit actions, show timer run limits, and expose market, quantity, and guard price. Clicking blank canvas no longer opens an action sheet; adding trades is explicit.
+
 ## Interface consistency
 
 The dashboard refreshes workflows, account balances, and feed readiness every five seconds and lists all workflows. Failed portfolio refreshes clear the displayed account values so an old balance is not presented as current. The timer editor exposes an optional 1–100 successful-run limit; blank means unlimited repetition. Trigger submissions contain only fields allowed for their trigger type.

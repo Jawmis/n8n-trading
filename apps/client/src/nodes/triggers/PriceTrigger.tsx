@@ -1,16 +1,10 @@
-import { Handle, Position } from "@xyflow/react";
-import { type PriceTriggerMetadata } from "common/types";
-
-
-export function PriceTrigger({ data }: {
-    data: {
-        metadata : PriceTriggerMetadata
-    },
-}) {
-    return <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">Price Trigger</div>
-        <div className="mt-2 text-sm font-medium text-slate-800">{data.metadata.asset}</div>
-        <div className="text-sm text-slate-600">Cross {data.metadata.direction ?? 'ABOVE'} · ${data.metadata.price}</div>
-       <Handle type="source" position={Position.Right}></Handle>
-   </div> 
+import { Handle, Position } from '@xyflow/react';
+import { Crosshair } from 'lucide-react';
+import type { PriceTriggerMetadata } from 'common/types';
+export function PriceTrigger({ data }: { data: { metadata: PriceTriggerMetadata } }) {
+  return <div className="strategy-node strategy-node-trigger"><div className="strategy-node-top"><span className="strategy-node-symbol"><Crosshair size={17}/></span><span>Trigger</span><span className="strategy-node-tag">PRICE</span></div>
+    <h3>Price crossing<span className="strategy-market">{data.metadata.asset}/USD</span></h3>
+    <div className="strategy-node-value">${data.metadata.price.toLocaleString()}<span>{data.metadata.direction === 'BELOW' ? 'Cross below' : 'Cross above'}</span></div>
+    <div className="strategy-node-foot">Fresh market quote required</div><Handle type="source" position={Position.Right} aria-label="Trigger output"/>
+  </div>;
 }

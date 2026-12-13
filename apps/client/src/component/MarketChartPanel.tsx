@@ -1,3 +1,4 @@
+import { CandlestickChart, ListOrdered, Plus, Wallet } from 'lucide-react';
 import { subscribePaperStream } from '@/lib/paper-stream';
 import { apiPauseAsset } from '@/lib/http';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -15,6 +16,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
   workflowId: string; asset: string; onAssetChange: (asset: string) => void;
   lines: ChartPriceLine[]; canEdit: boolean; canTrade: boolean; onPlaceTrigger: (price: number, currentPrice: number) => void;
 }) {
+  const [dock, setDock] = useState<'positions' | 'orders' | 'ticket'>('positions');
   const [interval, setInterval] = useState<MarketInterval>(15);
   const [data, setData] = useState<MarketCandles | null>(null);
   const [fills, setFills] = useState<WorkflowPaperFill[]>([]);
@@ -183,9 +185,9 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
     finally { setOrderPending(false); }
   }
 
-  return <section className="flex h-full min-h-[620px] flex-col overflow-y-auto border-r border-slate-200 bg-white" aria-label="Market chart workspace">
-    <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur">
-      <div className="flex flex-wrap items-center gap-3">
+  return <section className="market-workspace" aria-label="Market chart workspace">
+    <div className="market-toolbar">
+      <div className="market-selectors"><span className="market-panel-icon"><CandlestickChart size={19}/></span>
         <label className="text-xs font-semibold uppercase tracking-wide text-slate-500">Market
           <select aria-label="Chart market" className="ml-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold normal-case tracking-normal text-slate-900 focus:border-teal-500 focus:outline-none" disabled={orderPending} value={asset} onChange={(event) => { setPlacing(false); onAssetChange(event.target.value); }}>
             {SUPPORTED_ASSETS.map((symbol) => <option key={symbol} value={symbol}>{symbol}/USD</option>)}
@@ -203,8 +205,8 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       </div>
     </div>
     {error && <p role="status" className="border-b bg-amber-50 px-4 py-2 text-xs text-amber-900">{error} Chart-based trigger placement is paused until a fresh quote arrives.</p>}
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
-      <div className="text-xs text-slate-500">{data?.candles.length ?? 0} candles <span className="mx-1 text-slate-300">·</span> Kraken quotes · interim candles corrected by snapshots <span className="mx-1 text-slate-300">·</span> Live events · 30 sec snapshots</div>
+    <div className="market-subbar">
+      <div className="market-source"><span className="market-source-dot"/>Kraken spot <span>·</span> {data?.candles.length ?? 0} candles <span className="market-source-detail" title="Interim candles use ticker samples and are corrected by periodic OHLC snapshots">· Live reference data</span></div>
       <button type="button" className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${placing ? 'border-teal-700 bg-teal-700 text-white' : 'border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100'}`} disabled={!canPlace} onClick={() => setPlacing((current) => !current)}>
         {placing ? 'Click chart to place · Cancel' : 'Add price trigger'}
       </button>
@@ -214,18 +216,7 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
         <span aria-hidden="true" className="h-0.5 w-4" style={{ backgroundColor: line.color }} />{line.title}: ${line.price.toLocaleString(undefined, { maximumFractionDigits: 6 })}
       </span>)}
     </div>}
-    <section aria-label="Selected market positions" className="border-b px-4 py-3">
-      <div className="mb-2 flex items-center justify-between"><strong className="text-xs">{asset}/USD position management</strong>{canTrade && (portfolio?.positions ?? []).some((position) => position.asset === asset) && <button type="button" className="rounded border border-red-300 px-2 py-1 text-xs text-red-700 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closeAllAssetPositions()}>Close all {asset}</button>}</div>
-      <div className="grid gap-2 sm:grid-cols-2">
-      {(portfolio?.positions ?? []).filter((position) => position.asset === asset).map((position) => <div key={position.side} className="rounded-lg border p-3 text-xs">
-        <div className="flex items-center justify-between"><strong>{asset}/USD · {position.side.toUpperCase()}</strong><span className={position.unrealizedPnl && Number(position.unrealizedPnl) >= 0 ? 'text-emerald-700' : 'text-red-700'}>Unrealized P/L {position.unrealizedPnl === null ? 'Unavailable' : `$${Number(position.unrealizedPnl).toFixed(2)}`}</span></div>
-        <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground"><span>Quantity: {position.quantity}</span><span>Average entry: ${Number(position.averageEntryPrice).toLocaleString()}</span><span>Mark: {position.markPrice === null ? 'Stale' : `$${Number(position.markPrice).toLocaleString()}`}</span><span>Est. close: {position.estimatedClosePrice === null ? '—' : `$${Number(position.estimatedClosePrice).toLocaleString()}`}</span></div>
-        {canTrade && <div className="mt-2 flex flex-wrap gap-2"><button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closePosition(position.side, (Number(position.quantity) / 2).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''), false)}>Reduce 50%</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closePosition(position.side, position.quantity, true)}>Close {position.side}</button>{stops.some((stop) => stop.side === position.side && stop.status === 'active') ? <button type="button" className="rounded border border-red-200 px-2 py-1 text-red-700" disabled={orderPending} onClick={() => void removeStop(position.side)}>Remove stop</button> : <span className="self-center text-muted-foreground">Drag entry line to set stop</span>}</div>}
-      </div>)}
-      {!(portfolio?.positions ?? []).some((position) => position.asset === asset) && <p className="text-xs text-muted-foreground">No open {asset}/USD position. Each demo fill appears as a marker on the chart.</p>}
-      </div>
-    </section>
-      <div className="relative min-h-[320px] flex-1 p-3">
+      <div className="market-chart">
       {data?.candles.length ? <CandleChart key={`${asset}:${interval}`} candles={data.candles} interval={interval} lines={chartLines} fills={fills} placingTrigger={placing} onStopDrop={(lineId, price) => {
         const side = lineId.replace(/^(position|stop)-/, '') as 'long' | 'short';
         if (side === 'long' || side === 'short') setPendingStop({ side, price: Number(price.toFixed(6)) });
@@ -239,8 +230,31 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       <span>Preview {pendingStop.side.toUpperCase()} stop at <strong>${pendingStop.price.toLocaleString(undefined, { maximumFractionDigits: 6 })}</strong> for the remaining position.</span>
       <span className="flex gap-2"><button type="button" className="rounded border px-2 py-1" onClick={() => setPendingStop(null)}>Discard</button><button type="button" className="rounded bg-amber-800 px-2 py-1 text-white disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void confirmStop()}>{orderPending ? 'Saving…' : 'Confirm stop'}</button></span>
     </div>}
-    <details className="border-t px-4 py-3 text-sm">
-      <summary className="cursor-pointer font-semibold">Place a resting paper limit order</summary>
+    <div className="market-dock"><div className="market-dock-tabs" role="tablist" aria-label="Trading controls" onKeyDown={(event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+      event.preventDefault(); tabs[next]?.focus(); tabs[next]?.click();
+    }}>
+      <button id="positions-tab" role="tab" aria-controls="positions-panel" aria-selected={dock === 'positions'} onClick={() => setDock('positions')}><Wallet size={14}/>Positions <span>{(portfolio?.positions ?? []).filter((position) => position.asset === asset).length}</span></button>
+      <button id="orders-tab" role="tab" aria-controls="orders-panel" aria-selected={dock === 'orders'} onClick={() => setDock('orders')}><ListOrdered size={14}/>Orders <span>{orders.filter((order) => order.asset === asset && (order.status === 'open' || order.status === 'filling')).length}</span></button>
+      <button id="ticket-tab" role="tab" aria-controls="ticket-panel" aria-selected={dock === 'ticket'} onClick={() => setDock('ticket')}><Plus size={14}/>Place order</button>
+      <span className="dock-buying-power">Buying power <b>${portfolio?.account.availableBuyingPower ? Number(portfolio.account.availableBuyingPower).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—'}</b></span>
+    </div>
+    <div id="positions-panel" role="tabpanel" aria-labelledby="positions-tab" hidden={dock !== 'positions'}>    <section aria-label="Selected market positions" className="border-b px-4 py-3">
+      <div className="mb-2 flex items-center justify-between"><strong className="text-xs">{asset}/USD position management</strong>{canTrade && (portfolio?.positions ?? []).some((position) => position.asset === asset) && <button type="button" className="rounded border border-red-300 px-2 py-1 text-xs text-red-700 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closeAllAssetPositions()}>Close all {asset}</button>}</div>
+      <div className="grid gap-2 sm:grid-cols-2">
+      {(portfolio?.positions ?? []).filter((position) => position.asset === asset).map((position) => <div key={position.side} className="rounded-lg border p-3 text-xs">
+        <div className="flex items-center justify-between"><strong>{asset}/USD · {position.side.toUpperCase()}</strong><span className={position.unrealizedPnl && Number(position.unrealizedPnl) >= 0 ? 'text-emerald-700' : 'text-red-700'}>Unrealized P/L {position.unrealizedPnl === null ? 'Unavailable' : `$${Number(position.unrealizedPnl).toFixed(2)}`}</span></div>
+        <div className="mt-2 grid grid-cols-2 gap-1 text-muted-foreground"><span>Quantity: {position.quantity}</span><span>Average entry: ${Number(position.averageEntryPrice).toLocaleString()}</span><span>Mark: {position.markPrice === null ? 'Stale' : `$${Number(position.markPrice).toLocaleString()}`}</span><span>Est. close: {position.estimatedClosePrice === null ? '—' : `$${Number(position.estimatedClosePrice).toLocaleString()}`}</span></div>
+        {canTrade && <div className="mt-2 flex flex-wrap gap-2"><button type="button" className="rounded border px-2 py-1 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closePosition(position.side, (Number(position.quantity) / 2).toFixed(8).replace(/0+$/, '').replace(/\.$/, ''), false)}>Reduce 50%</button><button type="button" className="rounded border border-red-300 px-2 py-1 text-red-700 disabled:opacity-50" disabled={orderPending || !quoteFresh} onClick={() => void closePosition(position.side, position.quantity, true)}>Close {position.side}</button>{stops.some((stop) => stop.side === position.side && stop.status === 'active') ? <button type="button" className="rounded border border-red-200 px-2 py-1 text-red-700" disabled={orderPending} onClick={() => void removeStop(position.side)}>Remove stop</button> : <span className="self-center text-muted-foreground">Drag entry line to set stop</span>}</div>}
+      </div>)}
+      {!(portfolio?.positions ?? []).some((position) => position.asset === asset) && <p className="text-xs text-muted-foreground">No open {asset} positions. Executed paper trades will appear here and on the chart.</p>}
+      </div>
+    </section>
+</div>
+    <div id="ticket-panel" role="tabpanel" aria-labelledby="ticket-tab" hidden={dock !== 'ticket'} className="market-ticket">
       <form onSubmit={(event) => void submitLimitOrder(event)} className="mt-3 flex flex-wrap items-end gap-2">
         <label>Side<select aria-label="Limit order side" className="ml-2 rounded border px-2 py-1" value={orderSide} onChange={(event) => setOrderSide(event.target.value as 'long' | 'short')}><option value="long">LONG / buy</option><option value="short">SHORT / sell</option></select></label>
         <label>Quantity<input aria-label="Limit order quantity" className="ml-2 w-28 rounded border px-2 py-1" type="text" inputMode="decimal" value={orderQuantity} onChange={(event) => setOrderQuantity(event.target.value)} required /></label>
@@ -250,16 +264,17 @@ export function MarketChartPanel({ workflowId, asset, onAssetChange, lines, canE
       </form>
       <p className="mt-2 text-xs text-muted-foreground">Unleveraged paper order. Open orders reserve buying power; fills use fresh Kraken quotes plus simulated fees and slippage.</p>
       <p className="mt-1 text-xs text-muted-foreground">Available buying power: ${portfolio?.account.availableBuyingPower ?? '—'}. A fill can be rejected if the account or position changes while the order is open.</p>
-    </details>
-    <div className="border-t px-4 py-2 text-xs">
+    </div>
+    <div id="orders-panel" role="tabpanel" aria-labelledby="orders-tab" hidden={dock !== 'orders'} className="market-orders">
       <strong>Limit orders</strong>
-      {orders.length === 0 && <span className="ml-2 text-muted-foreground">No orders yet</span>}
-      <div className="mt-1 flex max-h-32 flex-wrap gap-2 overflow-y-auto">{[...orders.filter((order) => order.status === 'open' || order.status === 'filling'), ...orders.filter((order) => order.status !== 'open' && order.status !== 'filling').slice(0, 5)].map((order) => <span key={order.id} className="inline-flex items-center gap-2 rounded border px-2 py-1">
+      {orders.filter((order) => order.asset === asset).length === 0 && <span className="ml-2 text-muted-foreground">No orders yet</span>}
+      <div className="mt-1 flex max-h-32 flex-wrap gap-2 overflow-y-auto">{[...orders.filter((order) => order.asset === asset && (order.status === 'open' || order.status === 'filling')), ...orders.filter((order) => order.asset === asset && order.status !== 'open' && order.status !== 'filling').slice(0, 5)].map((order) => <span key={order.id} className="inline-flex items-center gap-2 rounded border px-2 py-1">
         {order.status.toUpperCase()} {order.side.toUpperCase()} {order.quantity} {order.asset}/USD @ ${order.limitPrice}
         {order.rejectReason && <span className="text-red-600">{order.rejectReason}</span>}
         {canTrade && order.status === 'open' && <button type="button" className="underline disabled:opacity-50" disabled={orderPending} onClick={() => void cancelLimitOrder(order.id)}>Cancel</button>}
       </span>)}</div>
-      {orderMessage && <p role="status" className="mt-2">{orderMessage}</p>}
+    </div>
+      {orderMessage && <p role="status" className="market-order-message">{orderMessage}</p>}
     </div>
     <div className="flex justify-end border-t px-3 py-1 text-[10px] text-muted-foreground"><a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charting by TradingView</a></div>
   </section>;

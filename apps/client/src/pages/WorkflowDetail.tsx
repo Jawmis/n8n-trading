@@ -1,3 +1,5 @@
+import './WorkflowWorkspace.css';
+import { ArrowLeft, ArrowUpRight, Check, CircleAlert, GitBranch, History, MoreHorizontal, Pause, Play, Plus, Save, ShieldCheck, SlidersHorizontal, Trash2, Copy } from 'lucide-react';
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
@@ -296,22 +298,22 @@ export default function WorkflowDetail() {
   if (!workflow) return <p className="p-6 text-muted-foreground">Loading workflow...</p>;
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-950 lg:h-dvh lg:min-h-[680px] lg:overflow-hidden">
+    <div className="workflow-workspace">
       {showTriggerSheet && <TriggerSheet onClose={() => { setShowTriggerSheet(false); setEditingNodeId(null); }} initialKind={nodes.find((node) => node.id === editingNodeId)?.type as NodeKind | undefined} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} selectedAsset={selectedAsset} onSelect={addTrigger} />}
       {showActionSheet && <ActionSheet onClose={() => { setShowActionSheet(false); setEditingNodeId(null); }} initialMetadata={nodes.find((node) => node.id === editingNodeId)?.data.metadata as Partial<import('common/types').TradingMetadata & import('common/types').PriceTriggerMetadata & import('common/types').TimerNodeMetadata> | undefined} selectedAsset={selectedAsset as import('common/types').TradingMetadata['symbol']} onSelect={addAction} />}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link to="/dashboard" aria-label="Back to dashboard" className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50">← Dashboard</Link>
+      <header className="workspace-header">
+        <div className="workspace-identity">
+          <Link to="/dashboard" aria-label="Back to dashboard" className="workspace-back"><ArrowLeft size={17}/></Link><div className="workspace-title"><div className="workspace-breadcrumb">Workspace <span>/</span> Automations <span>/</span> <b>Editor</b></div>
         <input
           aria-label="Workflow name"
           disabled={!canEdit}
-          className="min-w-0 max-w-sm rounded-lg border border-transparent bg-transparent px-2 py-2 text-xl font-semibold outline-none hover:border-slate-200 focus:border-teal-500 focus:bg-white"
+          className="workspace-name"
           value={workflow.name}
           onChange={(event) => setWorkflow({ ...workflow, name: event.target.value })}
           placeholder="Untitled workflow"
-        />
+        /></div><span className="workspace-paper"><ShieldCheck size={12}/>Paper</span>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="workspace-header-actions">
           <button
             onClick={async () => {
               if (!workflowId) return;
@@ -326,77 +328,79 @@ export default function WorkflowDetail() {
             className={`rounded-lg border px-3 py-2 text-sm font-medium ${workflow.enabled ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100' : 'border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'}`}
             disabled={!isOwner || saving}
           >
-            {workflow.enabled ? 'Pause' : 'Enable'}
-          </button>
-          <button
-            onClick={() => openActionSheet()}
-            disabled={!canEdit}
-            className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-          >
-            + Add task
-          </button>
-          {canEdit && <button onClick={() => {
-            const trigger = nodes.find((node) => node.data.kind === 'trigger');
-            if (trigger) editNode(trigger.id);
-            else { setEditingNodeId(null); setShowTriggerSheet(true); }
-          }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50">{nodes.some((node) => node.data.kind === 'trigger') ? 'Edit trigger' : 'Add trigger'}</button>}
-          <button onClick={deleteSelectedNodes} disabled={!canEdit || !nodes.some((node) => node.selected)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-40">
-            Delete selected
+            {workflow.enabled ? <><Pause size={14}/>Pause</> : <><Play size={14}/>Enable</>}
           </button>
           <button onClick={handleRun} disabled={running || !isOwner || !workflow.enabled || dirty || workflow.state !== 'published'} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40">
-            {running ? 'Queueing...' : 'Run now'}
+            <Play size={14}/>{running ? 'Queueing…' : 'Run once'}
           </button>
           <Link
             to={`/workflow/${workflowId}/executions`}
             onClick={(event) => { if (dirty && !window.confirm('Leave with unsaved changes?')) event.preventDefault(); }}
             className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"
           >
-            Executions
+            <History size={15}/>Activity
           </Link>
-          <button disabled={!isOwner} onClick={async () => { if (!workflowId || !window.confirm('Duplicate this workflow?')) return; try { const duplicate = await apiDuplicateWorkflow(workflowId); navigate(`/workflow/${duplicate.id}`); } catch (error) { setSaveError(apiError(error, 'Could not duplicate workflow.')); } }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40">
-            Duplicate
+          <details className="workspace-more"><summary aria-label="More workflow actions"><MoreHorizontal size={18}/></summary><div className="workspace-menu">          <button disabled={!isOwner} onClick={async () => { if (!workflowId || !window.confirm('Duplicate this workflow?')) return; try { const duplicate = await apiDuplicateWorkflow(workflowId); navigate(`/workflow/${duplicate.id}`); } catch (error) { setSaveError(apiError(error, 'Could not duplicate workflow.')); } }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-40">
+            <Copy size={14}/>Duplicate workflow
           </button>
           <button disabled={!isOwner} onClick={async () => { if (!workflowId || !window.confirm('Delete this workflow? Its execution and audit records will be retained.')) return; try { await apiDeleteWorkflow(workflowId); navigate('/dashboard'); } catch (error) { setSaveError(apiError(error, 'Could not delete workflow.')); } }} className="rounded-lg border border-red-100 bg-white px-3 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-40">
-            Delete
+            <Trash2 size={14}/>Delete workflow
           </button>
+</div></details>
           <button
             onClick={handleSave}
-            disabled={saving || !canEdit}
+            disabled={saving || !canEdit || !dirty}
             className="rounded-lg bg-teal-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-teal-700 disabled:opacity-40"
           >
-            {saving ? 'Saving...' : 'Save'}
+            {!dirty && !saving ? <Check size={14}/> : <Save size={14}/>} {saving ? 'Saving…' : dirty ? 'Save draft' : 'Saved'}
           </button>
         </div>
       </header>
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-5 py-2.5 text-xs">
-        <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">{workflow.role}</span><span className={`rounded-full px-2.5 py-1 font-semibold ${workflow.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>{workflow.enabled ? 'Active' : 'Paused'}</span><span className="text-slate-500">{workflow.state} · revision {workflow.revision}{workflow.published ? ` · published ${workflow.published.revision}` : ' · not published'}</span>{dirty && <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900">Unsaved changes</span>}
-        {isOwner && <>
-          <button className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-40" disabled={dirty || saving || workflow.state === 'published'} onClick={async () => { if (!workflowId) return; setSaving(true); try { const result = await apiPublishWorkflow(workflowId, workflow.revision); setWorkflow({ ...workflow, ...result }); setSaveError(null); } catch (error) { setSaveError(apiError(error, 'Could not publish workflow.')); } finally { setSaving(false); } }}>Publish saved draft</button>
+      <div className="workspace-statebar">
+        <span className="workspace-state-label"><GitBranch size={13}/>Workflow</span><span className={`rounded-full px-2.5 py-1 font-semibold ${workflow.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'}`}>{workflow.enabled ? 'Running' : 'Paused'}</span><span className="text-slate-500">Saved r{workflow.revision}{workflow.published ? ` · Published r${workflow.published.revision}` : ' · Never published'}</span>{dirty && <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-900">Unsaved changes</span>}
+        {isOwner && workflow.state !== 'published' && <>
+          <button className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-40" disabled={dirty || saving} onClick={async () => { if (!workflowId) return; setSaving(true); try { const result = await apiPublishWorkflow(workflowId, workflow.revision); setWorkflow({ ...workflow, ...result }); setSaveError(null); } catch (error) { setSaveError(apiError(error, 'Could not publish workflow.')); } finally { setSaving(false); } }}>Publish changes <ArrowUpRight size={13}/></button>
         </>}
       </div>
-      {runMessage && <p role="status" className="border-b border-slate-200 bg-blue-50 px-5 py-2 text-sm text-blue-900">{runMessage}</p>}
+      {runMessage && <p role="status" className="workspace-notice"><Check size={14}/><span>{runMessage}</span><button type="button" aria-label="Dismiss message" onClick={() => setRunMessage(null)}>×</button></p>}
       {saveError && <p role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-5 py-2 text-sm text-red-800">{saveError} <button className="font-medium underline" onClick={() => { if (window.confirm('Discard local changes and reload?')) window.location.reload(); }}>Reload saved workflow</button></p>}
-      <section aria-label="Paper execution activity" className="flex min-h-11 flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-5 py-2 text-xs">
-        <span className="mr-1 font-semibold text-slate-700">Recent executions</span>
+      <section aria-label="Paper execution activity" className="workspace-activity">
+        <span className="activity-label"><History size={14}/>Recent activity</span>{recentExecutions.some((execution) => execution.status === 'failure') && <Link className="activity-failure" to={`/workflow/${workflowId}/executions`}><CircleAlert size={13}/>{recentExecutions.filter((execution) => execution.status === 'failure').length} failed · review details<ArrowUpRight size={12}/></Link>}
         {recentExecutions.length === 0 && <span className="text-slate-500">No executions yet</span>}
-        {recentExecutions.map((execution) => {
+        {recentExecutions.filter((execution) => execution.status !== 'failure').slice(0, 3).map((execution) => {
           const id = execution._id ?? execution.id;
           const fill = execution.results?.find((result) => result.status === 'success' && result.result && typeof result.result === 'object')?.result as { mode?: string; fillPrice?: string; asset?: string; side?: string } | undefined;
           const cancellable = execution.status === 'pending' || (execution.status === 'running' && !execution.cancelRequestedAt);
-          return <span key={id} className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1">
+          return <span key={id} className="execution-chip" title={execution.error ?? execution.status}>
             <span className={`font-semibold ${execution.status === 'success' ? 'text-emerald-700' : execution.status === 'failure' ? 'text-red-700' : 'text-slate-700'}`}>{execution.status === 'success' && fill?.mode === 'paper' ? 'Filled' : execution.status ?? 'Unknown'}</span>
             {fill?.mode === 'paper' && <span>{fill.side?.toUpperCase()} {fill.asset} at ${fill.fillPrice}</span>}
             {execution.cancelRequestedAt && <span>cancel requested</span>}
             {isOwner && cancellable && id && <button type="button" className="underline disabled:opacity-50" disabled={cancellingExecutionId === id} onClick={() => void cancelExecution(execution)}>{cancellingExecutionId === id ? 'Canceling…' : 'Cancel'}</button>}
           </span>;
         })}
-        <Link className="ml-auto font-medium text-teal-700 underline" to={`/workflow/${workflowId}/executions`}>All activity</Link>
+        <Link className="activity-link" to={`/workflow/${workflowId}/executions`}>View executions <ArrowUpRight size={12}/></Link>
       </section>
       {workflow.published?.nodes?.some((node) => node.type === 'price-trigger' && (node.data.metadata as { asset?: string }).asset !== selectedAsset) && workflow.enabled && <p className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-950">Published version is monitoring {(workflow.published.nodes.find((node) => node.type === 'price-trigger')?.data.metadata as { asset?: string }).asset}. Save and publish chart edits to switch markets.</p>}
-      <div className="grid min-h-[1100px] flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_minmax(380px,0.9fr)]">
+      <div className="workspace-panels">
         <MarketChartPanel workflowId={workflowId ?? ''} asset={selectedAsset} onAssetChange={changeChartAsset} lines={chartLines} canEdit={canEdit} canTrade={isOwner} onPlaceTrigger={placeChartTrigger} />
-        <section className="relative min-h-[460px] border-t border-slate-200 bg-white lg:border-l lg:border-t-0" aria-label="Workflow graph">
-        <div className="absolute left-4 top-4 z-10 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs text-slate-600 shadow-sm">Workflow graph <span className="ml-1 text-slate-400">· connect nodes to define execution order</span></div>
+        <section className="workflow-canvas" aria-label="Workflow graph">
+        <div className="canvas-toolbar"><div className="canvas-heading"><span className="canvas-icon"><GitBranch size={17}/></span><div><h2>Strategy builder</h2><p>{nodes.length} nodes · {edges.length} connections</p></div></div><div className="canvas-edit-actions">          <button
+            onClick={() => openActionSheet()}
+            disabled={!canEdit}
+            className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+          >
+            <Plus size={14}/>Add trade
+          </button>
+          {canEdit && <button onClick={() => {
+            const trigger = nodes.find((node) => node.data.kind === 'trigger');
+            if (trigger) editNode(trigger.id);
+            else { setEditingNodeId(null); setShowTriggerSheet(true); }
+          }} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50"><SlidersHorizontal size={14}/>{nodes.some((node) => node.data.kind === 'trigger') ? 'Trigger settings' : 'Add trigger'}</button>}
+          <button onClick={deleteSelectedNodes} disabled={!canEdit || !nodes.some((node) => node.selected)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600 hover:bg-slate-50 disabled:opacity-40">
+            <Trash2 size={14}/><span>Remove selected</span>
+          </button>
+</div></div>
+        <div className="canvas-flow">
         <ReactFlow
           nodeTypes={nodeTypes}
           nodesDraggable={canEdit}
@@ -413,14 +417,14 @@ export default function WorkflowDetail() {
             }
           }}
           onNodeDoubleClick={(_event, node) => editNode(node.id)}
-          onPaneClick={() => {
-            if (nodes.length > 0) openActionSheet();
-          }}
           fitView
+          fitViewOptions={{ padding: 0.25, maxZoom: 1 }}
+          defaultEdgeOptions={{ type: 'smoothstep', style: { stroke: '#a2b6ad', strokeWidth: 1.5 } }}
         >
-          <Background />
+          <Background gap={24} size={1} color="#d4dfd9" />
           <Controls />
-        </ReactFlow>
+        </ReactFlow></div>
+        <div className="canvas-footer"><span><span className="canvas-footer-dot"/>Draft canvas</span><span>Double-click a node to configure · Drag to arrange</span></div>
         </section>
       </div>
     </div>
