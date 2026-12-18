@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import '../App.css';
 import { Link, useNavigate } from 'react-router-dom';
 import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, BarChart3, Boxes, CircleHelp, Clock3, Command, LayoutDashboard, LogOut, Plus, ShieldCheck, WalletCards, Workflow as WorkflowIcon, Zap } from 'lucide-react';
-import { apiCreateWorkflow, apiGetPaperPortfolio, apiListWorkflows, apiPublishWorkflow, apiSignout, apiTradingStatus, type PaperPortfolio, type TradingStatus, type Workflow } from '@/lib/http';
+import { apiCreateWorkflow, apiGetPaperPortfolio, apiListWorkflows, apiPublishWorkflow, apiResetPaperPortfolio, apiSignout, apiTradingStatus, type PaperPortfolio, type TradingStatus, type Workflow } from '@/lib/http';
 
 function dollars(value: string | null | undefined) {
   if (value == null) return '—';
@@ -18,6 +18,7 @@ export default function DashboardRefresh() {
   const [portfolio, setPortfolio] = useState<PaperPortfolio | null>(null);
   const [portfolioError, setPortfolioError] = useState(false);
   const [creatingDemo, setCreatingDemo] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -44,16 +45,35 @@ export default function DashboardRefresh() {
     return () => { active = false; window.clearInterval(timer); };
   }, []);
 
-  async function createDemo() {
+  async function createDemo(resume = false) {
+    if (!resume && !window.confirm('Archive this paper account cycle and start fresh with $10,000 before creating the paused BTC demo?')) return;
     setCreatingDemo(true);
+    setDemoError(null);
     try {
+      if (!resume || !sessionStorage.getItem('guidedDemoStage')) {
+        await apiResetPaperPortfolio();
+        sessionStorage.removeItem('guidedDemoWorkflowId');
+        sessionStorage.setItem('guidedDemoStage', 'create');
+      }
+      const existingId = sessionStorage.getItem('guidedDemoWorkflowId');
+      if (existingId && sessionStorage.getItem('guidedDemoStage') === 'publish') {
+        await apiPublishWorkflow(existingId, 0);
+        sessionStorage.removeItem('guidedDemoWorkflowId');
+        navigate(`/workflow/${existingId}?guidedDemo=1`);
+        return;
+      }
       const triggerId = crypto.randomUUID(); const actionId = crypto.randomUUID();
       const created = await apiCreateWorkflow({ name: 'BTC demo · 10-second accumulation', enabled: false, nodes: [
         { id: triggerId, nodeId: 'timer', type: 'timer', position: { x: 80, y: 180 }, data: { kind: 'TRIGGER', metadata: { time: 10, maxRuns: 6 } } },
         { id: actionId, nodeId: 'lighter', type: 'lighter', position: { x: 360, y: 180 }, data: { kind: 'ACTION', metadata: { type: 'LONG', qty: 0.0001, symbol: 'BTC' } } },
       ], edges: [{ id: `${triggerId}-${actionId}`, source: triggerId, target: actionId }] });
-      await apiPublishWorkflow(created.id, 0); navigate(`/workflow/${created.id}`);
-    } catch { setError('Could not create the BTC demo. Please retry.'); setCreatingDemo(false); }
+      sessionStorage.setItem('guidedDemoWorkflowId', created.id);
+      sessionStorage.setItem('guidedDemoStage', 'publish');
+      await apiPublishWorkflow(created.id, 0);
+      sessionStorage.removeItem('guidedDemoWorkflowId');
+      sessionStorage.removeItem('guidedDemoStage');
+      navigate(`/workflow/${created.id}?guidedDemo=1`);
+    } catch { setDemoError('The demo stopped partway through. Retry to continue without resetting the account again.'); setCreatingDemo(false); }
   }
 
   const activeCount = workflows.filter((workflow) => workflow.enabled).length;
@@ -73,7 +93,7 @@ export default function DashboardRefresh() {
     <main className="broker-main">
       <header className="broker-topbar"><div className="breadcrumbs"><span>Workspace</span><span className="crumb-divider">/</span><b>Overview</b></div><div className="topbar-actions"><span className="market-open"><i/>Feed <b>{tradingStatus?.ready ? 'Ready' : 'Waiting'}</b></span><span className="topbar-avatar">P</span></div></header>
       <div className="dashboard-content">
-        <section className="welcome-row"><div><div className="eyebrow">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()} <span className="eyebrow-line"/> YOUR ACCOUNT AT A GLANCE</div><h1>Your trading workspace<span className="heading-period">.</span></h1><p>Here’s what’s happening in your trading workspace.</p></div><div className="welcome-actions"><Link className="button button-secondary" to="/paper-portfolio"><WalletCards size={16}/>Portfolio</Link><Link className="button button-primary" to="/create-workflow"><Plus size={17}/>New automation</Link></div></section>
+        <section className="welcome-row"><div><div className="eyebrow">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()} <span className="eyebrow-line"/> YOUR ACCOUNT AT A GLANCE</div><h1>Your trading workspace<span className="heading-period">.</span></h1><p>Here’s what’s happening in your trading workspace.</p></div><div className="welcome-actions"><button className="button button-secondary" onClick={() => void createDemo()} disabled={creatingDemo}><Zap size={15}/>{creatingDemo ? 'Preparing demo…' : 'Start guided demo'}</button><Link className="button button-secondary" to="/paper-portfolio"><WalletCards size={16}/>Portfolio</Link><Link className="button button-primary" to="/create-workflow"><Plus size={17}/>New automation</Link></div></section>
         <section className="account-banner"><div className="account-intro"><span className="account-icon"><WalletCards size={19}/></span><div><div className="account-name">Paper account <span className="account-chip">SIMULATED</span></div><div className="account-description">Practice with live market references, without real orders.</div></div></div><div className="account-status"><span className={`status-dot ${tradingStatus?.ready ? 'is-ready' : ''}`}/>{tradingStatus?.ready ? 'Market data connected' : tradingStatus ? 'Waiting for market data' : 'Connecting to market data'}</div></section>
         <section className="metrics-grid">
           <article className="metric-card balance-card"><div className="metric-heading">TOTAL ACCOUNT VALUE <span className="metric-symbol">USD</span></div><div className="metric-value">{portfolioError ? 'Unavailable' : portfolio ? dollars(portfolio.account.totalEquity) : '—'}</div><div className="metric-foot"><span className="metric-note">Cash + open positions</span><Link to="/paper-portfolio" className="subtle-link">Account details <ArrowRight size={13}/></Link></div></article>
@@ -84,7 +104,8 @@ export default function DashboardRefresh() {
         {tradingStatus?.killSwitch && <div role="status" className="kill-alert">Emergency stop is active. New trades are paused.</div>}
         <section className="content-grid">
           <div className="panel workflows-panel"><div className="panel-header"><div><div className="panel-kicker">YOUR STRATEGIES</div><h2>Automations <span className="panel-count">{workflows.length}</span></h2></div><Link to="/create-workflow" className="text-action">Create automation <Plus size={15}/></Link></div>
-            {error ? <div className="empty-workflows"><div className="empty-symbol"><CircleHelp size={21}/></div><h3>We couldn’t load your automations</h3><p>{error}</p><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div> : loading ? <div className="loading-state"><span className="loading-pulse"/>Loading your automations…</div> : workflows.length === 0 ? <div className="empty-workflows"><div className="empty-symbol"><Boxes size={21}/></div><h3>Your next idea starts here</h3><p>Build an automation visually, then test it with simulated orders in your paper account.</p><div className="empty-actions"><Link className="button button-primary" to="/create-workflow"><Plus size={16}/>Create automation</Link><button className="button button-secondary" onClick={() => void createDemo()} disabled={creatingDemo}><Zap size={15}/>{creatingDemo ? 'Creating demo…' : 'Try the BTC demo'}</button></div></div> : <div className="workflow-list">{workflows.map((workflow) => <Link key={workflow._id} to={`/workflow/${workflow._id}`} className="workflow-row"><span className="workflow-icon"><WorkflowIcon size={18}/></span><span className="workflow-main"><b>{workflow.name || 'Untitled workflow'}</b><small><span>{workflow.nodes.length} steps</span><span className="list-separator">·</span><Clock3 size={12}/> Workflow</small></span><span className={`workflow-state ${workflow.enabled ? 'running' : ''}`}><i/>{workflow.enabled ? 'Running' : 'Paused'}</span><ArrowRight className="workflow-arrow" size={16}/></Link>)}</div>}
+            {demoError && <div role="alert" className="empty-workflows"><p>{demoError}</p><button className="button button-secondary" disabled={creatingDemo} onClick={() => void createDemo(true)}>Retry demo setup</button></div>}
+            {error ? <div className="empty-workflows"><div className="empty-symbol"><CircleHelp size={21}/></div><h3>We couldn’t load your automations</h3><p>{error}</p><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div> : loading ? <div className="loading-state"><span className="loading-pulse"/>Loading your automations…</div> : workflows.length === 0 ? <div className="empty-workflows"><div className="empty-symbol"><Boxes size={21}/></div><h3>Your next idea starts here</h3><p>Build an automation visually, then test it with simulated orders in your paper account.</p><div className="empty-actions"><Link className="button button-primary" to="/create-workflow"><Plus size={16}/>Create automation</Link><button className="button button-secondary" onClick={() => void createDemo()} disabled={creatingDemo}><Zap size={15}/>{creatingDemo ? 'Preparing guided demo…' : 'Start guided demo'}</button></div></div> : <div className="workflow-list">{workflows.map((workflow) => <Link key={workflow._id} to={`/workflow/${workflow._id}`} className="workflow-row"><span className="workflow-icon"><WorkflowIcon size={18}/></span><span className="workflow-main"><b>{workflow.name || 'Untitled workflow'}</b><small><span>{workflow.nodes.length} steps</span><span className="list-separator">·</span><Clock3 size={12}/> Workflow</small></span><span className={`workflow-state ${workflow.enabled ? 'running' : ''}`}><i/>{workflow.enabled ? 'Running' : 'Paused'}</span><ArrowRight className="workflow-arrow" size={16}/></Link>)}</div>}
             <div className="panel-footer"><span><span className="footer-live-dot"/>Save and publish edits in the builder</span><Link to="/create-workflow">Open workflow builder <ArrowRight size={13}/></Link></div>
           </div>
           <aside className="right-rail"><div className="panel quick-panel"><div className="panel-header compact"><div><div className="panel-kicker">QUICK ACCESS</div><h2>Shortcuts</h2></div></div><Link to="/create-workflow" className="shortcut-row"><span className="shortcut-icon purple"><Plus size={17}/></span><span><b>New automation</b><small>Start with a blank canvas</small></span><ArrowRight size={15}/></Link><Link to="/paper-portfolio" className="shortcut-row"><span className="shortcut-icon green"><BarChart3 size={17}/></span><span><b>View portfolio</b><small>Positions and activity</small></span><ArrowRight size={15}/></Link></div>

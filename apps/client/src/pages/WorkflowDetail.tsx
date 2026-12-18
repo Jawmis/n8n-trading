@@ -380,6 +380,11 @@ export default function WorkflowDetail() {
         })}
         <Link className="activity-link" to={`/workflow/${workflowId}/executions`}>View executions <ArrowUpRight size={12}/></Link>
       </section>
+      {new URLSearchParams(window.location.search).get('guidedDemo') === '1' && <section className="border-b border-teal-200 bg-teal-50 px-5 py-4 text-sm text-teal-950" aria-label="Guided demo notes">
+        <h2 className="font-semibold">Presenter guide · BTC accumulation</h2>
+        <p className="mt-1">This paused paper strategy buys 0.0001 BTC every 10 seconds, for up to six successful runs. It uses fresh Kraken spot quotes with simulated fees and slippage; no broker orders are sent.</p>
+        <p className="mt-1"><b>Walkthrough:</b> Explain the timer and buy action on the canvas, then point out the chart and execution activity. Select <b>Enable</b> when ready to start. Select <b>Pause</b> to stop future entries; committed fills remain in the paper account. Use the portfolio page to review positions and activity.</p>
+      </section>}
       {workflow.published?.nodes?.some((node) => node.type === 'price-trigger' && (node.data.metadata as { asset?: string }).asset !== selectedAsset) && workflow.enabled && <p className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-950">Published version is monitoring {(workflow.published.nodes.find((node) => node.type === 'price-trigger')?.data.metadata as { asset?: string }).asset}. Save and publish chart edits to switch markets.</p>}
       <div className="workspace-panels">
         <MarketChartPanel workflowId={workflowId ?? ''} asset={selectedAsset} onAssetChange={changeChartAsset} lines={chartLines} canEdit={canEdit} canTrade={isOwner} onPlaceTrigger={placeChartTrigger} />
