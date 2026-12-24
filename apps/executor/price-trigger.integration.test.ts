@@ -38,8 +38,10 @@ describe("price trigger executor integration", () => {
   test("persists the seed quote and enqueues only on a later crossing", async () => {
     const enqueued: Record<string, unknown>[] = [];
     let quote = 99;
-    WorkflowModel.find = (async () => [workflow]) as typeof WorkflowModel.find;
+    let writes = 0;
+    WorkflowModel.find = (async () => [{ _id: workflow._id, published: workflow.published, priceState: workflow.priceState }]) as unknown as typeof WorkflowModel.find;
     WorkflowModel.updateOne = (async (_filter, update) => {
+      writes++;
       const path = "priceState.trigger";
       workflow.priceState.trigger = (update as { $set: Record<string, number> }).$set[path]!;
       return { acknowledged: true, modifiedCount: 1 };
@@ -51,6 +53,8 @@ describe("price trigger executor integration", () => {
 
     await pollOnce(100_000, { stops: async () => {}, orders: async () => {} });
     expect(workflow.priceState.trigger).toBe(99);
+    await pollOnce(100_001, { stops: async () => {}, orders: async () => {} });
+    expect(writes).toBe(1);
     expect(enqueued).toHaveLength(0);
     quote = 101;
     await pollOnce(100_001, { stops: async () => {}, orders: async () => {} });

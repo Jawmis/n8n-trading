@@ -68,9 +68,13 @@ export function timerIsDue(lastExecution: { startTime?: Date | string } | null, 
 }
 
 async function enqueueTimerJobs(now: number) {
-  const workflows = await WorkflowModel.find();
+  const workflows = await WorkflowModel.find(
+    { enabled: true, published: { $ne: null } },
+    { published: 1, priceState: 1 },
+    { lean: true },
+  );
   for (const stored of workflows as unknown as WorkflowLike[]) {
-    if (!stored.enabled || !stored.published) continue;
+    if (!stored.published) continue;
     const workflow = { ...stored.published, _id: stored._id, priceState: stored.priceState };
     const trigger = workflow.nodes.find((node) => String(node.data?.kind).toLowerCase() === "trigger");
     if (!trigger) continue;
@@ -79,17 +83,21 @@ async function enqueueTimerJobs(now: number) {
       const metadata = trigger.data?.metadata ?? {};
       const key = `${workflow._id}:${trigger.id}`;
       if (!feed || typeof metadata.asset !== "string" || !SUPPORTED_ASSETS.includes(metadata.asset) || typeof metadata.price !== "number") {
-        await WorkflowModel.updateOne({ _id: workflow._id }, { $unset: { [`priceState.${trigger.id}`]: 1 } });
+        if (workflow.priceState?.[trigger.id] !== undefined) {
+          await WorkflowModel.updateOne({ _id: workflow._id }, { $unset: { [`priceState.${trigger.id}`]: 1 } });
+        }
         continue;
       }
       try {
         const quote = freshPrice(await feed.getPrice(metadata.asset), now, currentPriceMaxAgeMs());
+        const previous = workflow.priceState?.[trigger.id];
         if (!quote) {
+          if (previous === undefined) continue;
           await WorkflowModel.updateOne({ _id: workflow._id }, { $unset: { [`priceState.${trigger.id}`]: 1 } });
           continue;
         }
         const current = quote.price;
-        const previous = workflow.priceState?.[trigger.id];
+        if (previous === current) continue;
         await WorkflowModel.updateOne({ _id: workflow._id }, { $set: { [`priceState.${trigger.id}`]: current } });
         if (previous === undefined || !crossedThreshold(previous, current, metadata.price, metadata.direction as PriceDirection | undefined)) continue;
         priceTriggersCrossed += 1;
@@ -111,7 +119,9 @@ async function enqueueTimerJobs(now: number) {
         continue;
       }
     }
-    if (!timerIsDue(await ExecutionModel.findOne({ workflowId: workflow._id }).sort({ startTime: -1 }), seconds, now)) continue;
+    const lastExecution = await ExecutionModel.findOne({ workflowId: workflow._id })
+      .sort({ startTime: -1 }).select("startTime").lean();
+    if (!timerIsDue(lastExecution, seconds, now)) continue;
     const slot = Math.floor(now / (seconds * 1_000));
     try {
       await ExecutionModel.create({
