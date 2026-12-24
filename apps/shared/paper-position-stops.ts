@@ -3,7 +3,7 @@ import { WorkflowModel } from "db/client";
 import {
   MarketQuoteModel, PaperAccountModel, PaperPositionStopModel,
   PAPER_ASSETS, QUANTITY_DECIMALS, USD_DECIMALS, decimalToScaled, ensurePaperAccount,
-  quoteIsFresh, scaledToDecimal, submitPaperFill, type KrakenQuote, type PaperAccountRecord, type PaperAsset, type PositionSide,
+  getLatestQuotes, quoteIsFresh, scaledToDecimal, submitPaperFill, type KrakenQuote, type PaperAccountRecord, type PaperAsset, type PositionSide,
 } from "./paper-portfolio";
 import { cancelOpenWorkflowLimitOrders } from "./paper-limit-orders";
 
@@ -44,8 +44,10 @@ export async function deletePaperPositionStop(userId: string, asset: PaperAsset,
 export async function processPaperPositionStops() {
   await PaperPositionStopModel.updateMany({ status: 'triggering', triggeredAt: { $lt: new Date(Date.now() - 30000) } }, { $set: { status: 'active' } });
   const active = await PaperPositionStopModel.find({ status: "active" }).lean();
+  if (!active.length) return;
+  const quotes = new Map((await getLatestQuotes()).map((quote) => [quote.asset, quote]));
   for (const stop of active) {
-    const quote = await MarketQuoteModel.findOne({ asset: stop.asset }).lean() as unknown as KrakenQuote | null;
+    const quote = quotes.get(stop.asset as PaperAsset);
     if (!quote || !quoteIsFresh(quote)) continue;
     const executable = decimalToScaled(stop.side === "long" ? quote.bid : quote.ask, USD_DECIMALS);
     const level = BigInt(stop.stopPriceMicros);
