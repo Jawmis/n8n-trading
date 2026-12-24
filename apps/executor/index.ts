@@ -139,7 +139,7 @@ async function enqueueTimerJobs(now: number) {
   }
 }
 
-async function claimAndStartJob(now: number): Promise<boolean> {
+async function recoverExpiredJobs(now: number) {
   const expiredLease = { status: "running" as const, leaseUntil: { $lte: new Date(now) } };
   const uncertainStatuses = ["submitting", "uncertain"] as const;
   await ExecutionModel.updateMany(
@@ -169,6 +169,9 @@ async function claimAndStartJob(now: number): Promise<boolean> {
     },
   );
   await ExecutionModel.updateMany({ status: 'pending', 'snapshot.nodes': { $elemMatch: { type: 'lighter', 'data.metadata.reduceOnly': { $ne: true } } }, startTime: { $lt: new Date(now - 10000) } }, { $set: { status: 'cancelled', endTime: new Date(now), error: 'Queued market entry expired after 10 seconds' }, $unset: { activeKey: 1, queueKey: 1 } });
+}
+
+async function claimAndStartJob(now: number): Promise<boolean> {
   const job = await ExecutionModel.findOneAndUpdate(
     {
       $or: [
@@ -203,6 +206,7 @@ export async function pollOnce(now = Date.now(), stages: PollStages = {}): Promi
   try { await (stages.orders ?? fillEligiblePaperLimitOrders)(); } catch (error) { stageErrors.orders = String(error); }
   try { await (stages.schedule ?? enqueueTimerJobs)(now); } catch (error) { stageErrors.timers = String(error); }
   let started = 0;
+  if (!stopping) await recoverExpiredJobs(now);
   while (!stopping && activeJobs.size < 10 && await claimAndStartJob(now)) started += 1;
   lastProgressAt = Date.now();
   jobsStarted += started;
